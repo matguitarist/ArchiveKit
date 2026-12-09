@@ -1,5 +1,17 @@
 # Fix log
 
+## 2026-12-09 Reading a folder's name from a tarball returned its files glued together
+
+Symptom: `AnyArchive.read("Mod/", from: mod.tar.gz, …)` returned 8 bytes, "pak" and "café" one after the other,
+instead of `.missingEntry`; `extract` wrote them to one file.
+Cause: tar treats a name as a prefix: "Mod/" matches the folder and everything under it, and -O writes them all to
+stdout. The listing done first only checked that the name was there, and a folder is.
+Fix: `AnyArchive.extractOne` runs `tar -xvnOf` (-n: no recursion) and needs a file in tar's -v report, else
+`.missingEntry`; the several-entry `extract` uses -n too. The same change reads one entry in one pass: the archive
+is listed only when tar misses the name, to find its own spelling.
+Rule: When a tool matches names as patterns or prefixes, turn the matching off (-n, escaping) and check what the tool
+says it wrote, not just that the name exists.
+
 ## 2026-12-09 A restore of several items that failed halfway
 
 Symptom: `BackupFolder.restore(_:into:items:)` with two items, the second unmovable, left the first restored and

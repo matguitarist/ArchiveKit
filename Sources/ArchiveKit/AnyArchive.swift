@@ -49,19 +49,40 @@ public enum AnyArchive {
         try read(entry, archive, limit, cancel ?? Shell.CancelFlag())
     }
 
-    /// The entry as the archive spells it: "é" can be one character or two (an ISO made on a Mac), and tar
-    /// matches bytes, so the name given is swapped for the archive's own when they're the same text.
-    private static func stored(_ entry: String, in names: [String]) throws -> String {
-        guard let found = names.first(where: { $0 == entry }) else { throw ArchiveError.missingEntry(entry) }
-        return found
+    /// The archive's own spelling of each name, from one listing: "é" can be one character or two (an ISO made
+    /// on a Mac), and tar matches bytes. `.missingEntry` for the first that isn't there.
+    private static func spellings(_ wanted: [String], _ archive: URL, _ stop: Shell.CancelFlag) throws -> [String] {
+        let all = try names(archive, stop)
+        return try wanted.map { name in
+            guard let found = all.first(where: { $0 == name }) else { throw ArchiveError.missingEntry(name) }
+            return found
+        }
+    }
+
+    /// One entry's bytes to stdout (`options` says where), in one pass over the archive: a .tar.gz is
+    /// decompressed once. -n keeps a folder's name from pulling in its files, -v has tar say what it wrote.
+    /// Only when tar finds nothing is the archive listed, for the archive's own spelling of the name.
+    private static func extractOne(_ name: String, _ archive: URL, _ options: Shell.Options, _ stop: Shell.CancelFlag) throws -> Shell.Output {
+        guard !name.hasSuffix("/") else { throw ArchiveError.missingEntry(name) }
+        var spelling = name
+        while true {
+            let output = try Tool.run("/usr/bin/tar", ["-xvnOf", archive.path, "--", tarPattern(spelling)], options, stop: stop)
+            if output.truncated { return output }
+            if output.succeeded {
+                // Only a folder of that name: no file came out.
+                let written = output.errorText.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("x ") }
+                guard written.contains(where: { !$0.hasSuffix("/") }) else { throw ArchiveError.missingEntry(name) }
+                return output
+            }
+            let stored = try spellings([name], archive, stop)[0]
+            guard !stored.utf8.elementsEqual(spelling.utf8) else { throw ArchiveError.toolFailed(Zip.failure(output)) }
+            spelling = stored
+        }
     }
 
     private static func read(_ name: String, _ archive: URL, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
-        let entry = try stored(name, in: names(archive, stop))
-        let output = try Tool.run("/usr/bin/tar", ["-xOf", archive.path, "--", tarPattern(entry)],
-                                  Shell.Options(outputLimit: limit), stop: stop)
+        let output = try extractOne(name, archive, Shell.Options(outputLimit: limit), stop)
         if output.truncated { throw ArchiveError.tooLarge }
-        guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
         return output.stdout
     }
 
@@ -72,12 +93,9 @@ public enum AnyArchive {
     }
 
     private static func stream(_ name: String, _ archive: URL, _ stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
-        let entry = try stored(name, in: names(archive, stop))
         let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let output = try Tool.run("/usr/bin/tar", ["-xOf", archive.path, "--", tarPattern(entry)],
-                                  Shell.Options(stdout: .file(temporary)), stop: stop)
-        guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
+        _ = try extractOne(name, archive, Shell.Options(stdout: .file(temporary)), stop)
         try Zip.streamFile(temporary, stop: stop, chunk)
     }
 
@@ -108,12 +126,9 @@ public enum AnyArchive {
     }
 
     private static func extract(_ name: String, _ archive: URL, _ file: URL, _ stop: Shell.CancelFlag) throws {
-        let entry = try stored(name, in: names(archive, stop))
         let partial = try Staging.file(beside: file, purpose: "partial")
         do {
-            let output = try Tool.run("/usr/bin/tar", ["-xOf", archive.path, "--", tarPattern(entry)],
-                                      Shell.Options(stdout: .file(partial)), stop: stop)
-            guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
+            _ = try extractOne(name, archive, Shell.Options(stdout: .file(partial)), stop)
             try Work.check(stop)
             try Staging.swap(partial, into: file, dispose: Disposal.delete.callAsFunction)
         } catch {
@@ -137,23 +152,31 @@ public enum AnyArchive {
     private static func extract(_ wanted: [String: URL], _ archive: URL, _ stop: Shell.CancelFlag) throws {
         let sorted = wanted.sorted { $0.key < $1.key }
         guard let first = sorted.first else { return }
-        let names = Set(try names(archive, stop))
         if let bad = sorted.first(where: { Safety.isUnsafe($0.key) }) { throw ArchiveError.unsafeEntry(bad.key) }
-        if let missing = sorted.first(where: { !names.contains($0.key) }) { throw ArchiveError.missingEntry(missing.key) }
+        if let folder = sorted.first(where: { $0.key.hasSuffix("/") }) { throw ArchiveError.missingEntry(folder.key) }
         let staging = try Staging.folder(beside: first.value, purpose: "extracting")
         defer { try? FileManager.default.removeItem(at: staging) }
-        let output = try Tool.run("/usr/bin/tar", ["-xf", archive.path, "-C", staging.path, "--"] + sorted.map { tarPattern($0.key) },
-                                  Shell.Options(stdout: .discard), stop: stop)
-        guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
+        // One pass; the archive is listed only when tar misses a name, for its own spelling.
+        var spellings = sorted.map(\.key)
+        while true {
+            let output = try Tool.run("/usr/bin/tar", ["-xnf", archive.path, "-C", staging.path, "--"] + spellings.map(tarPattern),
+                                      Shell.Options(stdout: .discard), stop: stop)
+            if output.succeeded { break }
+            let stored = try self.spellings(sorted.map(\.key), archive, stop)
+            guard !zip(stored, spellings).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else {
+                throw ArchiveError.toolFailed(Zip.failure(output))
+            }
+            spellings = stored
+        }
         if let bad = Safety.escapingLink(in: staging) { throw ArchiveError.unsafeEntry(bad) }
-        for (name, _) in sorted {
-            let values = try? staging.appending(path: name).resourceValues(forKeys: [.isRegularFileKey])
-            guard values?.isRegularFile == true else { throw ArchiveError.missingEntry(name) }
+        for (spelling, item) in zip(spellings, sorted) {
+            let values = try? staging.appending(path: spelling).resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true else { throw ArchiveError.missingEntry(item.key) }
         }
         try Work.check(stop)
-        for (name, file) in sorted {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Staging.swap(staging.appending(path: name), into: file, dispose: Disposal.delete.callAsFunction)
+        for (spelling, item) in zip(spellings, sorted) {
+            try FileManager.default.createDirectory(at: item.value.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Staging.swap(staging.appending(path: spelling), into: item.value, dispose: Disposal.delete.callAsFunction)
         }
     }
 

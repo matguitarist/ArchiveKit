@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ProcessKit
 import Testing
@@ -73,6 +74,43 @@ import Testing
         for spelling in ["Mod/caf\u{E9}.txt", "Mod/cafe\u{301}.txt"] {
             #expect(try await AnyArchive.read(spelling, from: archive, limit: 10) == Data("café".utf8))
         }
+    }
+
+    /// Reading one entry runs tar once (no listing first); these pin what it answers for every kind of name.
+    @Test func oneEntryByAnyNameAnswersTheSameInOnePass() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeText("pak", to: root.appending(path: "src/Mod/Mod [v2].pak"))
+        try writeText("café", to: root.appending(path: "src/Mod/caf\u{E9}.txt"))
+        let archive = root.appending(path: "mod.tar.gz")
+        try await Shell.run("/usr/bin/tar", ["-czf", archive.path, "Mod"], in: root.appending(path: "src")).check()
+
+        for missing in ["Mod", "Mod/", "Mod/nope.txt", "Mod/*"] {
+            await #expect(throws: ArchiveError.missingEntry(missing)) { try await AnyArchive.read(missing, from: archive, limit: 99) }
+            #expect(throws: ArchiveError.missingEntry(missing)) { try AnyArchive.stream(missing, from: archive) { _ in } }
+            #expect(throws: ArchiveError.missingEntry(missing)) { try AnyArchive.hashSync(missing, from: archive, using: Insecure.MD5.self) }
+            #expect(throws: ArchiveError.missingEntry(missing)) {
+                try AnyArchive.extractSync(missing, from: archive, to: root.appending(path: "one/x"))
+            }
+            #expect(throws: ArchiveError.missingEntry(missing)) {
+                try AnyArchive.extractSync([missing: root.appending(path: "one/x")], from: archive)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "one/x").path))
+        #expect(throws: ArchiveError.unsafeEntry("../x")) { try AnyArchive.extractSync(["../x": root.appending(path: "one/x")], from: archive) }
+
+        // The decomposed spelling of an entry stored composed, by every call.
+        let decomposed = "Mod/cafe\u{301}.txt"
+        #expect(try AnyArchive.readSync(decomposed, from: archive, limit: 10) == Data("café".utf8))
+        #expect(try AnyArchive.hashSync(decomposed, from: archive, using: Insecure.MD5.self) == md5(Data("café".utf8)))
+        try AnyArchive.extractSync(decomposed, from: archive, to: root.appending(path: "one/cafe.txt"))
+        #expect(readText(root.appending(path: "one/cafe.txt")) == "café")
+        try AnyArchive.extractSync([decomposed: root.appending(path: "two/cafe.txt"), "Mod/Mod [v2].pak": root.appending(path: "two/p")], from: archive)
+        #expect(readText(root.appending(path: "two/cafe.txt")) == "café" && readText(root.appending(path: "two/p")) == "pak")
+        var streamed = Data()
+        try AnyArchive.stream("Mod/Mod [v2].pak", from: archive) { streamed.append($0) }
+        #expect(streamed == Data("pak".utf8))
+        #expect(!contents(root).contains { $0.split(separator: "/").contains { $0.hasPrefix(".") } })
     }
 
     @Test func extensionsIncludeTheNewFormats() {
