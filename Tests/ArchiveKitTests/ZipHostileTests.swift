@@ -63,4 +63,69 @@ import Testing
         }
         #expect(contents(root) == ["huge.zip"])
     }
+
+    // MARK: Local headers that disagree with the central directory
+
+    /// Unpacks `maker`'s zip and expects `error`, with nothing written beside the target.
+    func expectRefused(_ maker: ZipMaker, _ error: ArchiveError) async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zip = root.appending(path: "two-faced.zip")
+        try maker.write(to: zip)
+        let work = root.appending(path: "work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        await #expect(throws: error) { try await Zip.unpack(zip, into: work.appending(path: "out/in")) }
+        #expect(contents(work).isEmpty)
+        #expect(contents(root).sorted() == ["two-faced.zip", "work"])
+    }
+
+    @Test func aLocalNameThatDiffersFromTheDirectorysIsRefused() async throws {
+        var maker = ZipMaker()
+        maker.file("readme.txt", "fine")
+        maker.items.append(ZipMaker.Item(name: "safe.txt", data: Data("evil".utf8), localName: Data("../../evil.txt".utf8)))
+        try await expectRefused(maker, .unsafeEntry("safe.txt"))
+    }
+
+    @Test func anEntryTheDirectoryDoesntListIsRefused() async throws {
+        var maker = ZipMaker()
+        maker.file("readme.txt", "fine")
+        maker.items.append(ZipMaker.Item(name: "../../evil.txt", data: Data("evil".utf8), listed: false))
+        maker.file("other.txt", "fine")
+        try await expectRefused(maker, .damaged("an entry the directory doesn't list"))
+    }
+
+    @Test func entriesThatOverlapAreRefused() async throws {
+        var maker = ZipMaker()
+        maker.file("a.txt", "fine")
+        maker.file("b.txt", "fine")
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zip = root.appending(path: "overlap.zip")
+        try maker.write(to: zip)
+        // Point the second record's local header at the first: two names, one set of bytes.
+        var bytes = try Data(contentsOf: zip)
+        let central = try #require(bytes.lastRange(of: Data([0x50, 0x4B, 0x01, 0x02])))
+        bytes.replaceSubrange((central.lowerBound + 42)..<(central.lowerBound + 46), with: Data(count: 4))
+        try bytes.write(to: zip)
+        await #expect(throws: ArchiveError.damaged("entries overlap")) { try await Zip.unpack(zip, into: root.appending(path: "out")) }
+        #expect(contents(root) == ["overlap.zip"])
+    }
+
+    /// An Info-ZIP Unicode Path that names a safe file, on raw bytes that climb out: the raw name counts too.
+    @Test func aSafeUnicodePathOverAnUnsafeRawNameIsRefused() async throws {
+        let raw = Data("../../evil.txt".utf8)
+        var field = Data([1])
+        field.le32(ZipMaker.crc32(raw))
+        field.append(Data("good.txt".utf8))
+        var extra = Data()
+        extra.le16(UInt16(0x7075)); extra.le16(UInt16(field.count)); extra.append(field)
+        var maker = ZipMaker()
+        maker.items.append(ZipMaker.Item(name: "../../evil.txt", data: Data("evil".utf8), utf8Flag: false, extra: extra))
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zip = root.appending(path: "u.zip")
+        try maker.write(to: zip)
+        #expect(try Zip.names(zip) == ["good.txt"])
+        try await expectRefused(maker, .unsafeEntry("good.txt"))
+    }
 }

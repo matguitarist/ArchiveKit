@@ -108,6 +108,8 @@ public enum Zip {
         if let bad = unsafeEntry(entries) { throw ArchiveError.unsafeEntry(bad) }
         if let maxEntries, entries.count > maxEntries { throw ArchiveError.tooLarge }
         if let maxBytes, try totalSize(entries) > maxBytes { throw ArchiveError.tooLarge }
+        // ditto may unpack from the local headers: they must say what the directory says.
+        _ = try checkedEntries(zip)
         if !replacing, FileManager.default.fileExists(atPath: folder.path) { throw ArchiveError.exists(folder) }
 
         let staging = try Staging.folder(beside: folder, purpose: "unpacking")

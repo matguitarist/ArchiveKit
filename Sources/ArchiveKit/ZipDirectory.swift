@@ -21,6 +21,8 @@ extension Zip {
         var flags: UInt16 = 0
         /// The Unix mode bits (0o755) from the external attributes, when a Unix or macOS tool made the zip.
         var mode: UInt32? = nil
+        /// The name's bytes as stored in the directory.
+        var rawName = Data()
         /// The permission bits the zip gives the file (0o755 for an executable), when a Unix or macOS tool made
         /// it; nil for a zip from Windows, which keeps none.
         public var permissions: Int? { mode.map { Int($0 & 0o7777) } }
@@ -32,8 +34,16 @@ extension Zip {
 
     /// Reads the central directory (ZIP64 too) of a zip file.
     static func readDirectory(_ url: URL) throws(ArchiveError) -> [Entry] {
-        let data: Data
-        do { data = try Data(contentsOf: url, options: .alwaysMapped) } catch { throw .unreadable(url) }
+        try readDirectory(mapped(url)).entries
+    }
+
+    /// The file, mapped: only the pages read come off the disk.
+    static func mapped(_ url: URL) throws(ArchiveError) -> Data {
+        do { return try Data(contentsOf: url, options: .alwaysMapped) } catch { throw .unreadable(url) }
+    }
+
+    /// The entries, and where the central directory starts.
+    static func readDirectory(_ data: Data) throws(ArchiveError) -> (entries: [Entry], directoryOffset: UInt64) {
         guard data.count >= 4, data[data.startIndex] == 0x50, data[data.startIndex + 1] == 0x4B else {
             throw .notAZip(size: Int64(data.count))
         }
@@ -116,10 +126,76 @@ extension Zip {
             let target = isSymlink ? linkTarget(in: data, localHeader: local, method: method, compressedSize: compressed, size: size) : nil
             entries.append(Entry(name: name, size: size, compressedSize: compressed, method: method, crc32: crc,
                                  isDirectory: isDirectory, isSymlink: isSymlink, linkTarget: target, offset: local, flags: flags,
-                                 mode: unixMode))
+                                 mode: unixMode, rawName: Data(nameBytes)))
             at = extraEnd + commentLength
         }
+        return (entries, directoryOffset)
+    }
+
+    /// The directory's entries, checked against what a tool that reads the local headers would see (ditto
+    /// may): every local header must carry the same name bytes as its directory record, every name must be
+    /// safe however it's read (raw bytes, Info-ZIP Unicode Path), no local header may hide between or before
+    /// the listed ones, and no two entries may share bytes. `.unsafeEntry` or `.damaged` otherwise.
+    static func checkedEntries(_ url: URL) throws(ArchiveError) -> [Entry] {
+        let data = try mapped(url)
+        let (entries, directoryOffset) = try readDirectory(data)
+        let size = UInt64(data.count)
+        let hidden = ArchiveError.damaged("an entry the directory doesn't list")
+        var end: UInt64 = 0
+        for entry in entries.sorted(by: { $0.offset < $1.offset }) {
+            guard entry.offset >= end else { throw .damaged("entries overlap") }
+            if containsLocalHeader(data, from: end, to: entry.offset) { throw hidden }
+            // readDirectory made sure the offset is inside the file.
+            guard size - entry.offset >= 30, data.le32(Int(entry.offset)) == 0x0403_4b50 else { throw .damaged("no local header for \(entry.name)") }
+            let local = Int(entry.offset)
+            let flags = data.le16(local + 6)
+            let nameLength = UInt64(data.le16(local + 26)), extraLength = UInt64(data.le16(local + 28))
+            guard size - entry.offset - 30 >= nameLength + extraLength else { throw .damaged("no local header for \(entry.name)") }
+            let nameStart = data.startIndex + local + 30
+            let raw = data[nameStart..<(nameStart + Int(nameLength))]
+            guard raw.elementsEqual(entry.rawName) else { throw .unsafeEntry(entry.name) }
+            let localName = name(raw, isUTF8: flags & 0x0800 != 0)
+            let unicodeName = unicodePath(data, from: local + 30 + Int(nameLength), length: Int(extraLength), for: raw)
+            for spelling in [name(raw, isUTF8: true), localName, unicodeName ?? localName] where Safety.isUnsafe(spelling) {
+                throw .unsafeEntry(entry.name)
+            }
+            if let unicodeName, unicodeName != entry.name { throw .unsafeEntry(entry.name) }
+            let dataStart = entry.offset + 30 + nameLength + extraLength
+            guard size - dataStart >= entry.compressedSize else { throw .damaged("\(entry.name) is cut short") }
+            end = dataStart + entry.compressedSize
+        }
+        guard directoryOffset >= end else { throw .damaged("entries overlap") }
+        if containsLocalHeader(data, from: end, to: directoryOffset) { throw hidden }
         return entries
+    }
+
+    /// Whether PK\3\4 starts anywhere in [from, to): a data descriptor may sit there, never another entry.
+    private static func containsLocalHeader(_ data: Data, from: UInt64, to: UInt64) -> Bool {
+        guard to > from, to - from >= 4, to <= UInt64(data.count) else { return false }
+        var at = Int(from)
+        while at + 4 <= Int(to) {
+            if data.le32(at) == 0x0403_4b50 { return true }
+            at += 1
+        }
+        return false
+    }
+
+    /// The name an Info-ZIP Unicode Path extra field gives, when it's there and its CRC matches `raw`.
+    private static func unicodePath(_ data: Data, from start: Int, length: Int, for raw: Data) -> String? {
+        var x = start
+        let end = start + length
+        while x + 4 <= end {
+            let id = data.le16(x), size = Int(data.le16(x + 2))
+            if id == 0x7075, size >= 5, x + 4 + size <= end, data[data.startIndex + x + 4] == 1 {
+                var crc = CRC32()
+                crc.update(Data(raw))
+                if data.le32(x + 5) == crc.value {
+                    return String(decoding: data[(data.startIndex + x + 9)..<(data.startIndex + x + 4 + size)], as: UTF8.self)
+                }
+            }
+            x += 4 + size
+        }
+        return nil
     }
 
     /// An entry's name: UTF-8 when the zip says so (flag bit 11). Without the flag, the zip standard says IBM code

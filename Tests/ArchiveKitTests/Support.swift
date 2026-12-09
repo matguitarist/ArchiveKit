@@ -48,6 +48,10 @@ struct ZipMaker {
         var utf8Flag = true
         /// More extra fields in the central directory (an Info-ZIP Unicode Path).
         var extra = Data()
+        /// The name's bytes in the local header, when they differ from the central directory's.
+        var localName: Data? = nil
+        /// False writes the local header and data only, with no record in the central directory.
+        var listed = true
     }
 
     var items: [Item] = []
@@ -68,7 +72,9 @@ struct ZipMaker {
             let offset = UInt32(body.count)
             body.le32(0x0403_4b50); body.le16(20); body.le16(flags); body.le16(0); body.le16(0); body.le16(0x21)
             body.le32(crc); body.le32(UInt32(item.data.count)); body.le32(UInt32(item.data.count))
-            body.le16(UInt16(name.count)); body.le16(0); body.append(name); body.append(item.data)
+            let local = item.localName ?? name
+            body.le16(UInt16(local.count)); body.le16(0); body.append(local); body.append(item.data)
+            guard item.listed else { continue }
             central.le32(0x0201_4b50); central.le16(0x0314); central.le16(20); central.le16(flags); central.le16(0)
             central.le16(0); central.le16(0x21); central.le32(crc)
             var extra = Data()
@@ -86,10 +92,10 @@ struct ZipMaker {
             central.append(extra)
         }
         var end = Data()
-        let count = UInt16(items.count)
+        let count = UInt16(items.filter(\.listed).count)
         if zip64 {
             end.le32(0x0606_4b50); end.le64(44); end.le16(45); end.le16(45); end.le32(0); end.le32(0)
-            end.le64(UInt64(items.count)); end.le64(UInt64(items.count))
+            end.le64(UInt64(count)); end.le64(UInt64(count))
             end.le64(directorySize ?? UInt64(central.count)); end.le64(directoryOffset ?? UInt64(body.count))
             end.le32(0x0706_4b50); end.le32(0); end.le64(recordOffset ?? UInt64(body.count + central.count)); end.le32(1)
             end.le32(0x0605_4b50); end.le16(0); end.le16(0); end.le16(0xFFFF); end.le16(0xFFFF)

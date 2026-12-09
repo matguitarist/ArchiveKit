@@ -1,5 +1,18 @@
 # Fix log
 
+## 2026-12-09 A zip whose local headers disagree with its directory passed the checks
+
+Symptom: zips that tell two stories unpacked without a refusal: a local header named "../../evil.txt" under a
+directory record named "safe.txt"; a local entry the directory doesn't list; two records pointing at the same bytes;
+an Info-ZIP Unicode Path saying "good.txt" over raw bytes saying "../../evil.txt".
+Cause: `Zip.unsafeEntry` judged the names of the central directory (the Unicode Path one when there), while ditto
+may unpack from the local headers and their raw names. Nothing compared the two.
+Fix: `Zip.checkedEntries`, run by `Zip.unpack` before ditto: each local header's name bytes must equal its record's,
+every reading of a name (raw, UTF-8, Unicode Path) must be safe and the Unicode Path must name the same entry, no
+local header may sit outside the listed entries, and entries may not overlap. `.unsafeEntry` or `.damaged`.
+Rule: When the checker and the tool can read different copies of the same fact, check that the copies agree before
+trusting the one you checked.
+
 ## 2026-12-09 A game's executable came out of the zip not executable
 
 Symptom: `Zip.extract("Game/run.sh", …)` and `AnyArchive.extract("Game/run.sh", …)` wrote `-rw-r--r--` for a file
