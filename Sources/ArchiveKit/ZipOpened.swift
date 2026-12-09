@@ -49,13 +49,13 @@ extension Zip {
 
         /// `read` on the calling thread.
         public func readSync(_ entry: Entry, limit: Int, cancel: Shell.CancelFlag? = nil) throws -> Data {
-            try read(entry, limit, cancel ?? Shell.CancelFlag())
+            try read(entry, limit, Work.Stop(cancel))
         }
 
         /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread; checked against
         /// its CRC at the end.
         public func stream(_ entry: Entry, cancel: Shell.CancelFlag? = nil, chunk: (Data) throws -> Void) throws {
-            try Zip.stream(entry, in: url, stop: cancel ?? Shell.CancelFlag(), chunk)
+            try Zip.stream(entry, in: url, stop: Work.Stop(cancel), chunk)
         }
 
         /// One entry's hash (`Insecure.MD5.self`, `SHA256.self`…), lowercase hex.
@@ -65,7 +65,7 @@ extension Zip {
 
         /// `hash` on the calling thread.
         public func hashSync<H: HashFunction>(_ entry: Entry, using function: H.Type, cancel: Shell.CancelFlag? = nil) throws -> String {
-            try hash(entry, H.self, cancel ?? Shell.CancelFlag())
+            try hash(entry, H.self, Work.Stop(cancel))
         }
 
         /// Writes one entry to `file` (replaced when there), streaming.
@@ -75,12 +75,12 @@ extension Zip {
 
         /// `extract` on the calling thread.
         public func extractSync(_ entry: Entry, to file: URL, cancel: Shell.CancelFlag? = nil) throws {
-            try extract([(entry, file)], cancel ?? Shell.CancelFlag())
+            try extract([(entry, file)], Work.Stop(cancel))
         }
 
         // MARK: Bodies
 
-        func read(_ entry: Entry, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
+        func read(_ entry: Entry, _ limit: Int, _ stop: Work.Stop) throws -> Data {
             if entry.size > UInt64(limit) { throw ArchiveError.tooLarge }
             var data = Data()
             data.reserveCapacity(Int(entry.size))
@@ -91,14 +91,14 @@ extension Zip {
             return data
         }
 
-        func hash<H: HashFunction>(_ entry: Entry, _ function: H.Type, _ stop: Shell.CancelFlag) throws -> String {
+        func hash<H: HashFunction>(_ entry: Entry, _ function: H.Type, _ stop: Work.Stop) throws -> String {
             var hasher = H()
             try Zip.stream(entry, in: url, stop: stop) { hasher.update(data: $0) }
             return Zip.hex(hasher.finalize())
         }
 
         /// Writes each entry to its file beside it first; nothing is replaced until every one is written whole.
-        func extract(_ wanted: [(entry: Entry, file: URL)], _ stop: Shell.CancelFlag) throws {
+        func extract(_ wanted: [(entry: Entry, file: URL)], _ stop: Work.Stop) throws {
             var partials: [(partial: URL, file: URL)] = []
             do {
                 for item in wanted {

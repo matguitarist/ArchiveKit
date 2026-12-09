@@ -141,7 +141,7 @@ public enum CHD {
     @discardableResult
     public static func createSync(from source: URL, to chd: URL, kind: Kind? = nil, hunkBytes: Int? = nil, chdman: URL? = nil,
                                   replacing: Bool = false, replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil) throws -> URL {
-        try create(source, chd, kind, hunkBytes, chdman, replacing, replaced, cancel ?? Shell.CancelFlag())
+        try create(source, chd, kind, hunkBytes, chdman, replacing, replaced, Work.Stop(cancel))
     }
 
     /// The kind a source file makes by its extension.
@@ -155,7 +155,7 @@ public enum CHD {
     }
 
     private static func create(_ source: URL, _ chd: URL, _ kind: Kind?, _ hunkBytes: Int?, _ chdman: URL?, _ replacing: Bool,
-                               _ replaced: Disposal, _ stop: Shell.CancelFlag) throws -> URL {
+                               _ replaced: Disposal, _ stop: Work.Stop) throws -> URL {
         let tool = try locate(chdman)
         guard FileManager.default.isReadableFile(atPath: source.path) else { throw ArchiveError.unreadable(source) }
         if !replacing, FileManager.default.fileExists(atPath: chd.path) { throw ArchiveError.exists(chd) }
@@ -185,10 +185,10 @@ public enum CHD {
 
     /// `verify` on the calling thread.
     public static func verifySync(_ chd: URL, chdman: URL? = nil, cancel: Shell.CancelFlag? = nil) throws {
-        try verify(chd, chdman, cancel ?? Shell.CancelFlag())
+        try verify(chd, chdman, Work.Stop(cancel))
     }
 
-    private static func verify(_ chd: URL, _ chdman: URL?, _ stop: Shell.CancelFlag) throws {
+    private static func verify(_ chd: URL, _ chdman: URL?, _ stop: Work.Stop) throws {
         let tool = try locate(chdman)
         guard FileManager.default.isReadableFile(atPath: chd.path) else { throw ArchiveError.unreadable(chd) }
         try run(tool, ["verify", "-i", chd.path], stop: stop)
@@ -227,11 +227,11 @@ public enum CHD {
     @discardableResult
     public static func extractSync(_ chd: URL, to output: URL? = nil, chdman: URL? = nil, replacing: Bool = false,
                                    replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil) throws -> [URL] {
-        try extract(chd, output, chdman, replacing, replaced, cancel ?? Shell.CancelFlag())
+        try extract(chd, output, chdman, replacing, replaced, Work.Stop(cancel))
     }
 
     private static func extract(_ chd: URL, _ output: URL?, _ chdman: URL?, _ replacing: Bool, _ replaced: Disposal,
-                                _ stop: Shell.CancelFlag) throws -> [URL] {
+                                _ stop: Work.Stop) throws -> [URL] {
         let tool = try locate(chdman)
         guard FileManager.default.isReadableFile(atPath: chd.path) else { throw ArchiveError.unreadable(chd) }
         guard let header = header(chd), let main = output ?? extractedFile(for: chd, kind: header.kind) else { throw ArchiveError.notACHD }
@@ -279,7 +279,7 @@ public enum CHD {
     }
 
     /// chdman with its progress (stdout) dropped and its last words (stderr) kept for the error.
-    private static func run(_ tool: URL, _ arguments: [String], in folder: URL? = nil, stop: Shell.CancelFlag) throws {
+    private static func run(_ tool: URL, _ arguments: [String], in folder: URL? = nil, stop: Work.Stop) throws {
         let output = try Tool.run(tool.path, arguments, Shell.Options(directory: folder, stdout: .discard, stderr: .capture), stop: stop)
         guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
     }

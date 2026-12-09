@@ -99,11 +99,11 @@ public enum Zip {
         _ zip: URL, into folder: URL, replacing: Bool = false, replaced: Disposal = .trash,
         dropsQuarantine: Bool = false, maxBytes: UInt64? = nil, maxEntries: Int? = nil, cancel: Shell.CancelFlag? = nil
     ) throws -> URL {
-        try unpack(zip, folder, replacing, replaced, dropsQuarantine, maxBytes, maxEntries, cancel ?? Shell.CancelFlag())
+        try unpack(zip, folder, replacing, replaced, dropsQuarantine, maxBytes, maxEntries, Work.Stop(cancel))
     }
 
     private static func unpack(_ zip: URL, _ folder: URL, _ replacing: Bool, _ replaced: Disposal, _ dropsQuarantine: Bool,
-                               _ maxBytes: UInt64?, _ maxEntries: Int?, _ stop: Shell.CancelFlag) throws -> URL {
+                               _ maxBytes: UInt64?, _ maxEntries: Int?, _ stop: Work.Stop) throws -> URL {
         let entries = try entries(zip)
         if let bad = unsafeEntry(entries) { throw ArchiveError.unsafeEntry(bad) }
         if let maxEntries, entries.count > maxEntries { throw ArchiveError.tooLarge }
@@ -144,10 +144,10 @@ public enum Zip {
 
     /// `read` on the calling thread (a game starting, a scan that isn't async).
     public static func readSync(_ entry: String, from zip: URL, limit: Int, cancel: Shell.CancelFlag? = nil) throws -> Data {
-        try read(entry, zip, limit, cancel ?? Shell.CancelFlag())
+        try read(entry, zip, limit, Work.Stop(cancel))
     }
 
-    private static func read(_ name: String, _ zip: URL, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
+    private static func read(_ name: String, _ zip: URL, _ limit: Int, _ stop: Work.Stop) throws -> Data {
         let opened = try open(zip)
         return try opened.read(opened.file(named: name), limit, stop)
     }
@@ -155,7 +155,7 @@ public enum Zip {
     /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread: a 4 GB disc image
     /// is never held in memory nor written anywhere. Checked against the entry's CRC at the end (`.damaged`).
     public static func stream(_ entry: String, from zip: URL, cancel: Shell.CancelFlag? = nil, chunk: (Data) throws -> Void) throws {
-        try stream(open(zip).file(named: entry), in: zip, stop: cancel ?? Shell.CancelFlag(), chunk)
+        try stream(open(zip).file(named: entry), in: zip, stop: Work.Stop(cancel), chunk)
     }
 
     /// One entry's hash, streamed: `Insecure.MD5.self`, `SHA256.self`… Lowercase hex.
@@ -165,10 +165,10 @@ public enum Zip {
 
     /// `hash` on the calling thread.
     public static func hashSync<H: HashFunction>(_ entry: String, from zip: URL, using function: H.Type, cancel: Shell.CancelFlag? = nil) throws -> String {
-        try hash(entry, zip, H.self, cancel ?? Shell.CancelFlag())
+        try hash(entry, zip, H.self, Work.Stop(cancel))
     }
 
-    private static func hash<H: HashFunction>(_ name: String, _ zip: URL, _ function: H.Type, _ stop: Shell.CancelFlag) throws -> String {
+    private static func hash<H: HashFunction>(_ name: String, _ zip: URL, _ function: H.Type, _ stop: Work.Stop) throws -> String {
         let opened = try open(zip)
         return try opened.hash(opened.file(named: name), H.self, stop)
     }
@@ -180,7 +180,7 @@ public enum Zip {
 
     /// `extract` on the calling thread.
     public static func extractSync(_ entry: String, from zip: URL, to file: URL, cancel: Shell.CancelFlag? = nil) throws {
-        try extract([entry: file], zip, cancel ?? Shell.CancelFlag())
+        try extract([entry: file], zip, Work.Stop(cancel))
     }
 
     /// Writes several entries, each to its file (`["AM2R_11/data.win": work/data.win, …]`), reading the
@@ -191,10 +191,10 @@ public enum Zip {
 
     /// The same on the calling thread.
     public static func extractSync(_ entries: [String: URL], from zip: URL, cancel: Shell.CancelFlag? = nil) throws {
-        try extract(entries, zip, cancel ?? Shell.CancelFlag())
+        try extract(entries, zip, Work.Stop(cancel))
     }
 
-    private static func extract(_ wanted: [String: URL], _ zip: URL, _ stop: Shell.CancelFlag) throws {
+    private static func extract(_ wanted: [String: URL], _ zip: URL, _ stop: Work.Stop) throws {
         let opened = try open(zip)
         let items = try wanted.sorted(by: { $0.key < $1.key }).map { (entry: try opened.file(named: $0.key), file: $0.value) }
         try opened.extract(items, stop)
@@ -207,10 +207,10 @@ public enum Zip {
 
     /// `test` on the calling thread.
     public static func testSync(_ zip: URL, cancel: Shell.CancelFlag? = nil) throws {
-        try test(zip, cancel ?? Shell.CancelFlag())
+        try test(zip, Work.Stop(cancel))
     }
 
-    private static func test(_ zip: URL, _ stop: Shell.CancelFlag) throws {
+    private static func test(_ zip: URL, _ stop: Work.Stop) throws {
         let output = try Tool.run("/usr/bin/unzip", ["-tqq", zip.path], stop: stop)
         guard output.succeeded else { throw ArchiveError.toolFailed(failure(output)) }
     }
@@ -250,7 +250,7 @@ public enum Zip {
     ) throws -> URL {
         let options = PackOptions(macMetadata: macMetadata, level: level, replacing: replacing, replaced: replaced,
                                   folderEntries: folderEntries, dropsDSStore: dropsDSStore)
-        return try pack(source, zip, items, keepParent, options, cancel ?? Shell.CancelFlag())
+        return try pack(source, zip, items, keepParent, options, Work.Stop(cancel))
     }
 
     /// Zips files from anywhere side by side at the top of the zip, like `zip -j` (a problem report: logs,
@@ -296,7 +296,7 @@ public enum Zip {
     ) throws -> URL {
         let options = PackOptions(macMetadata: macMetadata, level: level, replacing: replacing, replaced: replaced,
                                   folderEntries: folderEntries, dropsDSStore: dropsDSStore)
-        return try pack(entries, zip, options, cancel ?? Shell.CancelFlag())
+        return try pack(entries, zip, options, Work.Stop(cancel))
     }
 
     struct PackOptions: Sendable {
@@ -325,7 +325,7 @@ public enum Zip {
     }
 
     private static func pack(_ source: URL, _ zip: URL, _ items: [String]?, _ keepParent: Bool, _ options: PackOptions,
-                             _ stop: Shell.CancelFlag) throws -> URL {
+                             _ stop: Work.Stop) throws -> URL {
         let files = FileManager.default
         if !options.replacing, files.fileExists(atPath: zip.path) { throw ArchiveError.exists(zip) }
         var isFolder: ObjCBool = false
@@ -341,7 +341,7 @@ public enum Zip {
         }
     }
 
-    private static func pack(_ entries: [String: URL], _ zip: URL, _ options: PackOptions, _ stop: Shell.CancelFlag) throws -> URL {
+    private static func pack(_ entries: [String: URL], _ zip: URL, _ options: PackOptions, _ stop: Work.Stop) throws -> URL {
         let files = FileManager.default
         if !options.replacing, files.fileExists(atPath: zip.path) { throw ArchiveError.exists(zip) }
         if let bad = entries.keys.sorted().first(where: Safety.isUnsafe) { throw ArchiveError.unsafeEntry(bad) }
@@ -354,7 +354,7 @@ public enum Zip {
 
     /// Copies (clones on APFS) each source to its name in a hidden folder beside `zip`, runs `body` on it,
     /// then removes it.
-    private static func gathered(_ items: [(name: String, source: URL)], beside zip: URL, _ stop: Shell.CancelFlag,
+    private static func gathered(_ items: [(name: String, source: URL)], beside zip: URL, _ stop: Work.Stop,
                                  _ body: (URL) throws -> URL) throws -> URL {
         let files = FileManager.default
         let folder = try Staging.folder(beside: zip, purpose: "gathering")
@@ -370,7 +370,7 @@ public enum Zip {
 
     /// ditto writes the zip beside `zip`; folder entries and .DS_Store come out after when asked; then it
     /// moves into place.
-    private static func write(_ input: URL, keepParent: Bool, to zip: URL, _ options: PackOptions, _ stop: Shell.CancelFlag) throws -> URL {
+    private static func write(_ input: URL, keepParent: Bool, to zip: URL, _ options: PackOptions, _ stop: Work.Stop) throws -> URL {
         var arguments = ["-c", "-k"] + (options.macMetadata ? ["--sequesterRsrc"] : ["--norsrc", "--noextattr", "--noacl"])
         if let level = options.level { arguments += ["--zlibCompressionLevel", String(min(max(level, 0), 9))] }
         if keepParent { arguments.append("--keepParent") }
@@ -392,7 +392,7 @@ public enum Zip {
     }
 
     /// zip -d: the entries matching `patterns` come out. Its temporary file goes in a hidden folder.
-    private static func remove(_ patterns: [String], from zip: URL, _ stop: Shell.CancelFlag) throws {
+    private static func remove(_ patterns: [String], from zip: URL, _ stop: Work.Stop) throws {
         let temporary = try Staging.folder(beside: zip, purpose: "temp")
         defer { try? FileManager.default.removeItem(at: temporary) }
         let output = try Tool.run("/usr/bin/zip", ["-q", "-b", temporary.path, "-d", zip.path] + patterns, Shell.Options(stdout: .discard), stop: stop)

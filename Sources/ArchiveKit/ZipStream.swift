@@ -7,7 +7,7 @@ import zlib
 extension Zip {
     /// An entry's bytes in chunks of at most 1 MB, checked against its size and CRC at the end. Stored and
     /// deflated entries (nearly all) are read straight from the zip; other methods go through unzip.
-    static func stream(_ entry: Entry, in zip: URL, stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
+    static func stream(_ entry: Entry, in zip: URL, stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
         guard entry.flags & 1 == 0, entry.method == 0 || entry.method == 8 else {
             try streamWithUnzip(entry, in: zip, stop: stop, chunk)
             return
@@ -46,7 +46,7 @@ extension Zip {
     }
 
     /// Raw DEFLATE (zip's method 8), what COMPRESSION_ZLIB decodes, a chunk at a time.
-    private static func inflate(_ handle: FileHandle, compressedSize: UInt64, name: String, stop: Shell.CancelFlag,
+    private static func inflate(_ handle: FileHandle, compressedSize: UInt64, name: String, stop: Work.Stop,
                                 _ emit: (Data) throws -> Void) throws {
         let cut = ArchiveError.damaged("\(name) is cut short")
         let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
@@ -92,7 +92,7 @@ extension Zip {
     }
 
     /// Other methods (deflate64, bzip2, an encrypted entry): unzip writes it to a temporary file, read back in chunks.
-    private static func streamWithUnzip(_ entry: Entry, in zip: URL, stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
+    private static func streamWithUnzip(_ entry: Entry, in zip: URL, stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
         let output = try Tool.run("/usr/bin/unzip", ["-p", zip.path, unzipPattern(entry.name)],
@@ -102,7 +102,7 @@ extension Zip {
     }
 
     /// A file's bytes in chunks of at most 1 MB.
-    static func streamFile(_ file: URL, stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
+    static func streamFile(_ file: URL, stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         while true {

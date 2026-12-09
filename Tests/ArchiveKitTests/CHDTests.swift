@@ -265,6 +265,25 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
         #expect(contents(root).filter { !$0.hasPrefix("bin") } == ["slow.iso"])
     }
 
+    /// Cancelling the task stops a running tool at once, even when the caller also gave a flag, and leaves
+    /// that flag alone.
+    @Test func cancellingTheTaskEndsChdmanAndLeavesTheFlagAlone() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chdman = try fakeCHDMan(in: root)
+        let iso = root.appending(path: "slow.iso")
+        try writeText("iso", to: iso)
+        let flag = Shell.CancelFlag()
+        let started = Date()
+        let task = Task { try await CHD.create(from: iso, to: root.appending(path: "slow.chd"), chdman: chdman, cancel: flag) }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(Date().timeIntervalSince(started) < 4)
+        #expect(!flag.isCancelled)
+        #expect(contents(root).filter { !$0.hasPrefix("bin") } == ["slow.iso"])
+    }
+
     /// The real chdman (`brew install rom-tools`): an ISO made here becomes a CHD, reads back as a DVD of the same
     /// size, verifies, and turns back into the same bytes.
     @Test(.enabled(if: CHD.findCHDMan() != nil, "chdman isn't installed"))

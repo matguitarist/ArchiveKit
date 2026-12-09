@@ -28,10 +28,10 @@ public enum AnyArchive {
 
     /// `names` on the calling thread.
     public static func namesSync(_ archive: URL, cancel: Shell.CancelFlag? = nil) throws -> [String] {
-        try names(archive, cancel ?? Shell.CancelFlag())
+        try names(archive, Work.Stop(cancel))
     }
 
-    private static func names(_ archive: URL, _ stop: Shell.CancelFlag) throws -> [String] {
+    private static func names(_ archive: URL, _ stop: Work.Stop) throws -> [String] {
         let output = try Tool.run("/usr/bin/tar", ["-tf", archive.path], stop: stop)
         guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
         return output.lines.filter { !$0.isEmpty }
@@ -46,12 +46,12 @@ public enum AnyArchive {
 
     /// `read` on the calling thread.
     public static func readSync(_ entry: String, from archive: URL, limit: Int, cancel: Shell.CancelFlag? = nil) throws -> Data {
-        try read(entry, archive, limit, cancel ?? Shell.CancelFlag())
+        try read(entry, archive, limit, Work.Stop(cancel))
     }
 
     /// The archive's own spelling of each name, from one listing: "é" can be one character or two (an ISO made
     /// on a Mac), and tar matches bytes. `.missingEntry` for the first that isn't there.
-    private static func spellings(_ wanted: [String], _ archive: URL, _ stop: Shell.CancelFlag) throws -> [String] {
+    private static func spellings(_ wanted: [String], _ archive: URL, _ stop: Work.Stop) throws -> [String] {
         let all = try names(archive, stop)
         return try wanted.map { name in
             guard let found = all.first(where: { $0 == name }) else { throw ArchiveError.missingEntry(name) }
@@ -62,7 +62,7 @@ public enum AnyArchive {
     /// One entry's bytes to stdout (`options` says where), in one pass over the archive: a .tar.gz is
     /// decompressed once. -n keeps a folder's name from pulling in its files, -v has tar say what it wrote.
     /// Only when tar finds nothing is the archive listed, for the archive's own spelling of the name.
-    private static func extractOne(_ name: String, _ archive: URL, _ options: Shell.Options, _ stop: Shell.CancelFlag) throws -> Shell.Output {
+    private static func extractOne(_ name: String, _ archive: URL, _ options: Shell.Options, _ stop: Work.Stop) throws -> Shell.Output {
         guard !name.hasSuffix("/") else { throw ArchiveError.missingEntry(name) }
         var spelling = name
         while true {
@@ -80,7 +80,7 @@ public enum AnyArchive {
         }
     }
 
-    private static func read(_ name: String, _ archive: URL, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
+    private static func read(_ name: String, _ archive: URL, _ limit: Int, _ stop: Work.Stop) throws -> Data {
         let output = try extractOne(name, archive, Shell.Options(outputLimit: limit), stop)
         if output.truncated { throw ArchiveError.tooLarge }
         return output.stdout
@@ -89,10 +89,10 @@ public enum AnyArchive {
     /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread. tar writes it to a
     /// temporary file first (a 7z can't be read in place), removed at the end; nothing large is held in memory.
     public static func stream(_ entry: String, from archive: URL, cancel: Shell.CancelFlag? = nil, chunk: (Data) throws -> Void) throws {
-        try stream(entry, archive, cancel ?? Shell.CancelFlag(), chunk)
+        try stream(entry, archive, Work.Stop(cancel), chunk)
     }
 
-    private static func stream(_ name: String, _ archive: URL, _ stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
+    private static func stream(_ name: String, _ archive: URL, _ stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
         _ = try extractOne(name, archive, Shell.Options(stdout: .file(temporary)), stop)
@@ -106,10 +106,10 @@ public enum AnyArchive {
 
     /// `hash` on the calling thread.
     public static func hashSync<H: HashFunction>(_ entry: String, from archive: URL, using function: H.Type, cancel: Shell.CancelFlag? = nil) throws -> String {
-        try hash(entry, archive, H.self, cancel ?? Shell.CancelFlag())
+        try hash(entry, archive, H.self, Work.Stop(cancel))
     }
 
-    private static func hash<H: HashFunction>(_ entry: String, _ archive: URL, _ function: H.Type, _ stop: Shell.CancelFlag) throws -> String {
+    private static func hash<H: HashFunction>(_ entry: String, _ archive: URL, _ function: H.Type, _ stop: Work.Stop) throws -> String {
         var hasher = H()
         try stream(entry, archive, stop) { hasher.update(data: $0) }
         return Zip.hex(hasher.finalize())
@@ -122,10 +122,10 @@ public enum AnyArchive {
 
     /// `extract` on the calling thread.
     public static func extractSync(_ entry: String, from archive: URL, to file: URL, cancel: Shell.CancelFlag? = nil) throws {
-        try extract(entry, archive, file, cancel ?? Shell.CancelFlag())
+        try extract(entry, archive, file, Work.Stop(cancel))
     }
 
-    private static func extract(_ name: String, _ archive: URL, _ file: URL, _ stop: Shell.CancelFlag) throws {
+    private static func extract(_ name: String, _ archive: URL, _ file: URL, _ stop: Work.Stop) throws {
         let partial = try Staging.file(beside: file, purpose: "partial")
         do {
             _ = try extractOne(name, archive, Shell.Options(stdout: .file(partial)), stop)
@@ -146,10 +146,10 @@ public enum AnyArchive {
 
     /// The same on the calling thread.
     public static func extractSync(_ entries: [String: URL], from archive: URL, cancel: Shell.CancelFlag? = nil) throws {
-        try extract(entries, archive, cancel ?? Shell.CancelFlag())
+        try extract(entries, archive, Work.Stop(cancel))
     }
 
-    private static func extract(_ wanted: [String: URL], _ archive: URL, _ stop: Shell.CancelFlag) throws {
+    private static func extract(_ wanted: [String: URL], _ archive: URL, _ stop: Work.Stop) throws {
         let sorted = wanted.sorted { $0.key < $1.key }
         guard let first = sorted.first else { return }
         if let bad = sorted.first(where: { Safety.isUnsafe($0.key) }) { throw ArchiveError.unsafeEntry(bad.key) }
@@ -195,11 +195,11 @@ public enum AnyArchive {
     @discardableResult
     public static func unpackSync(_ archive: URL, into folder: URL, replacing: Bool = false, replaced: Disposal = .trash,
                                   dropsQuarantine: Bool = false, cancel: Shell.CancelFlag? = nil) throws -> URL {
-        try unpack(archive, folder, replacing, replaced, dropsQuarantine, cancel ?? Shell.CancelFlag())
+        try unpack(archive, folder, replacing, replaced, dropsQuarantine, Work.Stop(cancel))
     }
 
     private static func unpack(_ archive: URL, _ folder: URL, _ replacing: Bool, _ replaced: Disposal, _ dropsQuarantine: Bool,
-                               _ stop: Shell.CancelFlag) throws -> URL {
+                               _ stop: Work.Stop) throws -> URL {
         if let bad = Zip.unsafeEntry(try names(archive, stop)) { throw ArchiveError.unsafeEntry(bad) }
         if !replacing, FileManager.default.fileExists(atPath: folder.path) { throw ArchiveError.exists(folder) }
         let staging = try Staging.folder(beside: folder, purpose: "unpacking")

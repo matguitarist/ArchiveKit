@@ -1,25 +1,60 @@
 import Foundation
+import os
 import ProcessKit
 
-/// Every operation has one body that runs on the calling thread and stops when its flag is set. The
+/// Every operation has one body that runs on the calling thread and stops when its `Stop` is set. The
 /// async calls run it on a thread of its own (no I/O on the caller's actor, Swift's threads stay free),
 /// stopped by cancelling the task or by the caller's flag; the `Sync` calls run it in place.
 enum Work {
-    static func run<T: Sendable>(_ cancel: Shell.CancelFlag?, _ body: @escaping @Sendable (Shell.CancelFlag) throws -> T) async throws -> T {
+    /// Why a body stops: the caller's flag (a stop button), read where it is and never set here, or the work's
+    /// own stop (the task was cancelled). No thread watches either: Swift code asks `isCancelled` between
+    /// chunks, and a running tool watches the caller's flag itself (ProcessKit) while a task cancel stops it
+    /// through its handle.
+    final class Stop: Sendable {
+        private struct State {
+            var cancelled = false
+            var running: Shell.RunningCommand?
+        }
+
+        let caller: Shell.CancelFlag?
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        init(_ caller: Shell.CancelFlag? = nil) { self.caller = caller }
+
+        var isCancelled: Bool { state.withLock { $0.cancelled } || caller?.isCancelled == true }
+
+        /// Stops the work, and the tool it runs now, without touching the caller's flag.
+        func cancel() {
+            let running = state.withLock { state in
+                state.cancelled = true
+                return state.running
+            }
+            running?.stop()
+        }
+
+        /// Runs `tool` and waits for it: the caller's flag goes to ProcessKit as `options.cancel`, and a
+        /// `cancel()` reaches the command through its handle. `CancellationError` when either stopped it.
+        func run(_ tool: String, _ arguments: [String], _ options: Shell.Options) throws -> Shell.Output {
+            var options = options
+            options.cancel = caller
+            let command = try Shell.start(tool, arguments, options: options)
+            let stopNow = state.withLock { state in
+                if state.cancelled { return true }
+                state.running = command
+                return false
+            }
+            if stopNow { command.stop() }
+            let output = command.waitSync()
+            state.withLock { $0.running = nil }
+            if output.cancelled || isCancelled { throw CancellationError() }
+            return output
+        }
+    }
+
+    static func run<T: Sendable>(_ cancel: Shell.CancelFlag?, _ body: @escaping @Sendable (Stop) throws -> T) async throws -> T {
         try Task.checkCancellation()
         if cancel?.isCancelled == true { throw CancellationError() }
-        let stop = Shell.CancelFlag()
-        let finished = Shell.CancelFlag()
-        defer { finished.cancel() }
-        if let cancel {
-            // The caller's flag stops this work without this work setting the caller's flag.
-            Thread.detachNewThread {
-                while !finished.isCancelled, !stop.isCancelled {
-                    if cancel.isCancelled { stop.cancel(); break }
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
-            }
-        }
+        let stop = Stop(cancel)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
                 Thread.detachNewThread {
@@ -31,18 +66,16 @@ enum Work {
         }
     }
 
-    /// Throws `CancellationError` once the flag is set.
-    static func check(_ stop: Shell.CancelFlag) throws {
+    /// Throws `CancellationError` once the work is stopped.
+    static func check(_ stop: Stop) throws {
         if stop.isCancelled { throw CancellationError() }
     }
 }
 
-/// ditto, unzip, zip and tar through ProcessKit, stopped by the work's flag.
+/// ditto, unzip, zip, tar and chdman through ProcessKit, stopped by the work's `Stop`.
 enum Tool {
-    static func run(_ tool: String, _ arguments: [String], _ options: Shell.Options = Shell.Options(), stop: Shell.CancelFlag) throws -> Shell.Output {
+    static func run(_ tool: String, _ arguments: [String], _ options: Shell.Options = Shell.Options(), stop: Work.Stop) throws -> Shell.Output {
         try Work.check(stop)
-        var options = options
-        options.cancel = stop
-        return try Shell.runSync(tool, arguments, options: options)
+        return try stop.run(tool, arguments, options)
     }
 }
