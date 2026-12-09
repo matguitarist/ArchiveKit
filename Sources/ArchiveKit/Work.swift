@@ -32,6 +32,11 @@ enum Work {
             running?.stop()
         }
 
+        /// Stops the tool running now, and only it: the work goes on (a tool past its output limit).
+        func stopTool() {
+            state.withLock { $0.running }?.stop()
+        }
+
         /// Runs `tool` and waits for it: the caller's flag goes to ProcessKit as `options.cancel`, and a
         /// `cancel()` reaches the command through its handle. `CancellationError` when either stopped it.
         func run(_ tool: String, _ arguments: [String], _ options: Shell.Options) throws -> Shell.Output {
@@ -77,5 +82,38 @@ enum Tool {
     static func run(_ tool: String, _ arguments: [String], _ options: Shell.Options = Shell.Options(), stop: Work.Stop) throws -> Shell.Output {
         try Work.check(stop)
         return try stop.run(tool, arguments, options)
+    }
+
+    /// Runs `tool` with its stdout written to `file`, at most `limit` bytes: past it the tool is stopped and
+    /// `.tooLarge` thrown, so a lying archive can't fill the disk. `.toolFailed` when it fails.
+    static func run(_ tool: String, _ arguments: [String], to file: URL, limit: UInt64, stop: Work.Stop) throws {
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path]) }
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        struct Count { var bytes: UInt64 = 0; var over = false; var failed = false }
+        let count = OSAllocatedUnfairLock(initialState: Count())
+        // Through a pipe, so each chunk is counted before it's written; ProcessKit keeps only the end of it.
+        var options = Shell.Options(keepsLast: 64 << 10)
+        options.onChunk = { chunk in
+            let write = count.withLock { count in
+                guard !count.over, !count.failed else { return false }
+                guard limit - count.bytes >= UInt64(chunk.count) else { count.over = true; return false }
+                count.bytes += UInt64(chunk.count)
+                return true
+            }
+            if write {
+                do { try handle.write(contentsOf: chunk) } catch { count.withLock { $0.failed = true }; stop.stopTool() }
+            } else if count.withLock({ $0.over }) {
+                stop.stopTool()
+            }
+        }
+        let output: Shell.Output
+        do {
+            output = try run(tool, arguments, options, stop: stop)
+        } catch is CancellationError where !stop.isCancelled {
+            throw count.withLock { $0.over } ? ArchiveError.tooLarge : CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+        }
+        if count.withLock({ $0.over }) { throw ArchiveError.tooLarge }
+        guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
     }
 }

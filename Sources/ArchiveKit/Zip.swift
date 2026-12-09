@@ -80,7 +80,10 @@ public enum Zip {
     ///   - replacing: false throws `.exists` when `folder` is there; true swaps it out, and what was
     ///     there goes to `replaced` once the new one is in place.
     ///   - dropsQuarantine: true leaves the downloaded-file mark off what comes out (a game's executables).
-    ///   - maxBytes, maxEntries: refuse a zip bigger than this, before anything is written.
+    ///   - maxBytes, maxEntries: refuse a zip bigger than this, before anything is written. ditto writes what an
+    ///     entry's data inflates to, whatever the zip declares, so with `maxBytes` every entry is first inflated
+    ///     in memory and counted (one more pass over the zip, no disk used): one longer than its declared size is
+    ///     `.damaged`. Without `maxBytes` nothing is counted, and a zip that lies about its sizes unpacks whole.
     ///   - cancel: stops it from code that has no task to cancel (a stop button's flag); it then throws
     ///     `CancellationError` and leaves nothing behind. Cancelling the task does the same.
     @discardableResult
@@ -110,6 +113,11 @@ public enum Zip {
         if let maxBytes, try totalSize(entries) > maxBytes { throw ArchiveError.tooLarge }
         // ditto may unpack from the local headers: they must say what the directory says.
         _ = try checkedEntries(zip)
+        // ditto writes what the data holds, whatever the zip declares: with a limit, every entry is inflated and
+        // counted first (no disk used), and one longer than its declared size is refused.
+        if maxBytes != nil {
+            for entry in entries where !entry.isDirectory && !entry.isSymlink { try stream(entry, in: zip, stop: stop) { _ in } }
+        }
         if !replacing, FileManager.default.fileExists(atPath: folder.path) { throw ArchiveError.exists(folder) }
 
         let staging = try Staging.folder(beside: folder, purpose: "unpacking")
@@ -155,7 +163,8 @@ public enum Zip {
     }
 
     /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread: a 4 GB disc image
-    /// is never held in memory nor written anywhere. Checked against the entry's CRC at the end (`.damaged`).
+    /// is never held in memory nor written anywhere. Checked against the entry's CRC at the end (`.damaged`), and
+    /// never more than the size the zip declares: an entry whose data holds more is `.damaged` at that point.
     public static func stream(_ entry: String, from zip: URL, cancel: Shell.CancelFlag? = nil, chunk: (Data) throws -> Void) throws {
         try stream(open(zip).file(named: entry), in: zip, stop: Work.Stop(cancel), chunk)
     }

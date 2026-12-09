@@ -95,9 +95,14 @@ extension Zip {
     private static func streamWithUnzip(_ entry: Entry, in zip: URL, stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let output = try Tool.run("/usr/bin/unzip", ["-p", zip.path, unzipPattern(entry.name)],
-                                  Shell.Options(stdout: .file(temporary), stderr: .capture), stop: stop)
-        guard output.succeeded else { throw ArchiveError.toolFailed(failure(output)) }
+        // unzip writes what the data holds: stopped past the entry's declared size.
+        do {
+            try Tool.run("/usr/bin/unzip", ["-p", zip.path, unzipPattern(entry.name)], to: temporary, limit: entry.size, stop: stop)
+        } catch ArchiveError.tooLarge {
+            throw ArchiveError.damaged("\(entry.name) is longer than its size")
+        }
+        let written = (try? temporary.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard UInt64(written) == entry.size else { throw ArchiveError.damaged("\(entry.name) fails its CRC check") }
         try streamFile(temporary, stop: stop, chunk)
     }
 

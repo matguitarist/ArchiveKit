@@ -1,5 +1,17 @@
 # Fix log
 
+## 2026-12-09 maxBytes let through a zip that lied about its sizes
+
+Symptom: a zip declaring 1000 bytes for an entry whose deflated data holds 1 MB passed `Zip.unpack(…, maxBytes: 2000)`
+and ditto wrote the whole 1 MB (exit 0). An entry read through unzip (deflate64, bzip2) was written to a temporary file
+with no limit at all.
+Cause: `maxBytes` summed the sizes the zip declares; ditto and unzip write what the data inflates to. Only the
+Swift reader stopped at the declared size.
+Fix: with `maxBytes`, `Zip.unpack` inflates and counts every entry before ditto (`Zip.stream` throws `.damaged` past
+the declared size); `Tool.run(_:_:to:limit:stop:)` writes a tool's stdout to a file through a counted pipe and stops
+the tool at the limit, used for unzip.
+Rule: A size an archive declares is a claim: limit the bytes that actually come out, at the point they come out.
+
 ## 2026-12-09 A zip whose local headers disagree with its directory passed the checks
 
 Symptom: zips that tell two stories unpacked without a refusal: a local header named "../../evil.txt" under a
