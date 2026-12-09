@@ -80,7 +80,9 @@ try await Zip.extract("Mod/data.win", from: zip, to: game.appending(path: "data.
 let info = try await AnyArchive.read("Mats_391030616/SaveGameInfo", from: sevenZip, limit: 1 << 20)
 ```
 
-Names with `[ ] * ?` are read exactly, not as patterns. A zip entry is read straight from the zip (stored or
+Names with `[ ] * ?` are read exactly, not as patterns. Names from Windows zips without the UTF-8 flag are read as
+code page 437 ("caf\x82.txt" is "café.txt"); macOS's own zips write UTF-8 without the flag, so valid UTF-8 stays UTF-8.
+An Info-ZIP Unicode Path field (0x7075) whose CRC matches names the entry. A zip entry is read straight from the zip (stored or
 deflated, checked against its CRC: `.damaged` when it doesn't match), without running unzip.
 
 Hash or stream an entry without holding it in memory or writing it anywhere:

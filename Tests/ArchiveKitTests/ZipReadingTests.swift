@@ -57,6 +57,58 @@ import Testing
         #expect(ArchiveError.unreadable(missing).message(language: "fr").contains("ne peut pas être lu"))
     }
 
+    @Test func namesWithoutTheUTF8FlagAreCP437UnlessTheyAreUTF8() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        // Windows' zip: "café.txt" and "Straße/Σ.txt" in code page 437, no UTF-8 flag.
+        maker.items.append(.init(name: "", data: Data("a".utf8), rawName: Data([0x63, 0x61, 0x66, 0x82, 0x2E, 0x74, 0x78, 0x74]), utf8Flag: false))
+        maker.items.append(.init(name: "", data: Data("b".utf8), rawName: Data("Stra".utf8) + Data([0xE1]) + Data("e/".utf8) + Data([0xE4]) + Data(".txt".utf8), utf8Flag: false))
+        // ditto's zip: UTF-8 without the flag.
+        maker.items.append(.init(name: "naïve.txt", data: Data("c".utf8), utf8Flag: false))
+        let zip = root.appending(path: "dos.zip")
+        try maker.write(to: zip)
+        #expect(try Zip.names(zip) == ["café.txt", "Straße/Σ.txt", "naïve.txt"])
+        #expect(try Zip.readSync("café.txt", from: zip, limit: 10) == Data("a".utf8))
+    }
+
+    @Test func theInfoZipUnicodePathFieldNamesTheEntry() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func unicodePath(_ name: String, for raw: Data, crc: UInt32? = nil) -> Data {
+            var field = Data()
+            let utf8 = Data(name.utf8)
+            field.le16(UInt16(0x7075)); field.le16(UInt16(5 + utf8.count)); field.append(1)
+            field.le32(UInt32(crc ?? ZipMaker.crc32(raw))); field.append(utf8)
+            return field
+        }
+        let raw = Data("__.txt".utf8)
+        var maker = ZipMaker()
+        maker.items.append(.init(name: "", data: Data("a".utf8), rawName: raw, utf8Flag: false, extra: unicodePath("日本.txt", for: raw)))
+        // A stale field (the entry was renamed since): its CRC is not the name's, so the name stays.
+        maker.items.append(.init(name: "", data: Data("b".utf8), rawName: Data("kept.txt".utf8), utf8Flag: false,
+                                 extra: unicodePath("old.txt", for: raw, crc: 0x1234_5678)))
+        let zip = root.appending(path: "u.zip")
+        try maker.write(to: zip)
+        #expect(try Zip.names(zip) == ["日本.txt", "kept.txt"])
+        #expect(try Zip.readSync("日本.txt", from: zip, limit: 10) == Data("a".utf8))
+    }
+
+    @Test func crc32MatchesTheStandardCheckValue() {
+        var crc = CRC32()
+        crc.update(Data("123456789".utf8))
+        #expect(crc.value == 0xCBF4_3926)
+        var split = CRC32()
+        split.update(Data("1234".utf8))
+        split.update(Data())
+        split.update(Data("56789".utf8))
+        #expect(split.value == 0xCBF4_3926)
+        let big = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        var whole = CRC32()
+        whole.update(big)
+        #expect(whole.value == ZipMaker.crc32(big))
+    }
+
     @Test func aCutZipIsDamaged() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }

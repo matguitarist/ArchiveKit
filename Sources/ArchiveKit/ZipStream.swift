@@ -2,6 +2,7 @@ import Compression
 import CryptoKit
 import Foundation
 import ProcessKit
+import zlib
 
 extension Zip {
     /// The file entry with that exact name.
@@ -131,25 +132,22 @@ extension Zip {
     }
 }
 
-/// The CRC-32 zip stores for every entry.
+/// The CRC-32 zip stores for every entry, by zlib (macOS's libz: several bytes at a time, not a table lookup per byte).
 struct CRC32 {
-    static let table: [UInt32] = (0..<256).map { index in
-        var crc = UInt32(index)
-        for _ in 0..<8 { crc = crc & 1 == 1 ? 0xEDB8_8320 ^ (crc >> 1) : crc >> 1 }
-        return crc
-    }
-
-    private var state: UInt32 = 0xFFFF_FFFF
+    private var state: uLong = 0
 
     mutating func update(_ data: Data) {
-        var crc = state
-        Self.table.withUnsafeBufferPointer { table in
-            data.withUnsafeBytes { bytes in
-                for byte in bytes { crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8) }
+        data.withUnsafeBytes { raw in
+            guard var base = raw.bindMemory(to: Bytef.self).baseAddress else { return }
+            var remaining = raw.count
+            while remaining > 0 {
+                let count = min(remaining, 1 << 30)
+                state = crc32(state, base, uInt(count))
+                base += count
+                remaining -= count
             }
         }
-        state = crc
     }
 
-    var value: UInt32 { state ^ 0xFFFF_FFFF }
+    var value: UInt32 { UInt32(truncatingIfNeeded: state) }
 }

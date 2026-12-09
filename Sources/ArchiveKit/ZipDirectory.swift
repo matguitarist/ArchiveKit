@@ -76,7 +76,8 @@ extension Zip {
             var local = UInt64(data.le32(at + 42))
             guard at + 46 + nameLength + extraLength + commentLength <= data.count else { throw .damaged("record past the end") }
             let nameStart = data.startIndex + at + 46
-            let name = String(decoding: data[nameStart..<(nameStart + nameLength)], as: UTF8.self)
+            let nameBytes = data[nameStart..<(nameStart + nameLength)]
+            var name = Self.name(nameBytes, isUTF8: flags & 0x0800 != 0)
             // ZIP64 extra field: only the saturated values, in this order.
             var x = at + 46 + nameLength
             let extraEnd = x + extraLength
@@ -87,6 +88,16 @@ extension Zip {
                     if size == 0xFFFF_FFFF, q + 8 <= extraEnd { size = data.le64(q); q += 8 }
                     if compressed == 0xFFFF_FFFF, q + 8 <= extraEnd { compressed = data.le64(q); q += 8 }
                     if local == 0xFFFF_FFFF, q + 8 <= extraEnd { local = data.le64(q) }
+                }
+                // Info-ZIP Unicode Path: version 1, the CRC-32 of the name it stands for, the name in UTF-8. A
+                // CRC that doesn't match means a tool renamed the entry without updating it: the field is stale.
+                if id == 0x7075, length >= 5, x + 4 + length <= extraEnd, data[data.startIndex + x + 4] == 1 {
+                    var crc = CRC32()
+                    crc.update(Data(nameBytes))
+                    if data.le32(x + 5) == crc.value {
+                        let start = data.startIndex + x + 9
+                        name = String(decoding: data[start..<(data.startIndex + x + 4 + length)], as: UTF8.self)
+                    }
                 }
                 x += 4 + length
             }
@@ -103,6 +114,24 @@ extension Zip {
         }
         return entries
     }
+
+    /// An entry's name: UTF-8 when the zip says so (flag bit 11). Without the flag, the zip standard says IBM code
+    /// page 437 (Windows' built-in zip, old tools), but macOS's ditto and zip write UTF-8 and don't set it: bytes
+    /// that are valid UTF-8 are read as UTF-8 (CP437 names with accents almost never are), the rest as CP437.
+    static func name(_ bytes: Data, isUTF8: Bool) -> String {
+        if isUTF8 { return String(decoding: bytes, as: UTF8.self) }
+        if let utf8 = String(bytes: bytes, encoding: .utf8) { return utf8 }
+        var name = String.UnicodeScalarView()
+        for byte in bytes {
+            name.append(byte < 0x80 ? Unicode.Scalar(byte) : cp437[Int(byte - 0x80)])
+        }
+        return String(name)
+    }
+
+    /// Code page 437 from 0x80 to 0xFF.
+    private static let cp437: [Unicode.Scalar] = Array(
+        "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{00A0}".unicodeScalars
+    )
 
     /// A symbolic link's target: its entry's data, stored or deflated. Nil when it can't be read,
     /// which counts as unsafe.

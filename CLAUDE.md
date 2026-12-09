@@ -17,7 +17,8 @@ Shared rules for how every project is laid out and named:
   - `ZipStream.swift`: an entry's bytes straight from the zip (stored, deflated) with its CRC checked; unzip for
     other methods.
   - `Work.swift`: one sync body per call, run on a thread of its own for the async call; the cancel flag.
-  - `ZipDirectory.swift`: the central directory reader (ZIP64, symbolic links and their targets).
+  - `ZipDirectory.swift`: the central directory reader (ZIP64, symbolic links and their targets, CP437 and
+    Info-ZIP Unicode Path names). Every offset and size from the file is compared without adding (no overflow).
   - `Safety.swift`: the Zip Slip rules, before and after unpacking.
   - `AnyArchive.swift`: 7z, RAR, tar through bsdtar.
   - `BackupFolder.swift`, `UniqueName.swift`, `Staging.swift` (hidden folders beside the target, the swap,

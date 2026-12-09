@@ -42,6 +42,12 @@ struct ZipMaker {
         /// directory's own fields saturated: for zips that claim more than they hold.
         var zip64Size: UInt64? = nil
         var zip64Offset: UInt64? = nil
+        /// The name's bytes as written, when they aren't the name in UTF-8 (a CP437 name from Windows).
+        var rawName: Data? = nil
+        /// Flag bit 11, "the name is UTF-8".
+        var utf8Flag = true
+        /// More extra fields in the central directory (an Info-ZIP Unicode Path).
+        var extra = Data()
     }
 
     var items: [Item] = []
@@ -56,13 +62,14 @@ struct ZipMaker {
         var body = Data()
         var central = Data()
         for item in items {
-            let name = Data(item.name.utf8)
+            let name = item.rawName ?? Data(item.name.utf8)
+            let flags: UInt16 = item.utf8Flag ? 0x0800 : 0
             let crc = item.badCRC ? 0xDEAD_BEEF : Self.crc32(item.data)
             let offset = UInt32(body.count)
-            body.le32(0x0403_4b50); body.le16(20); body.le16(0x0800); body.le16(0); body.le16(0); body.le16(0x21)
+            body.le32(0x0403_4b50); body.le16(20); body.le16(flags); body.le16(0); body.le16(0); body.le16(0x21)
             body.le32(crc); body.le32(UInt32(item.data.count)); body.le32(UInt32(item.data.count))
             body.le16(UInt16(name.count)); body.le16(0); body.append(name); body.append(item.data)
-            central.le32(0x0201_4b50); central.le16(0x0314); central.le16(20); central.le16(0x0800); central.le16(0)
+            central.le32(0x0201_4b50); central.le16(0x0314); central.le16(20); central.le16(flags); central.le16(0)
             central.le16(0); central.le16(0x21); central.le32(crc)
             var extra = Data()
             if item.zip64Size != nil || item.zip64Offset != nil {
@@ -71,6 +78,7 @@ struct ZipMaker {
                 if let local = item.zip64Offset { values.le64(local) }
                 extra.le16(0x0001); extra.le16(UInt16(values.count)); extra.append(values)
             }
+            extra.append(item.extra)
             let size = item.zip64Size == nil ? UInt32(item.data.count) : 0xFFFF_FFFF
             central.le32(size); central.le32(size)
             central.le16(UInt16(name.count)); central.le16(UInt16(extra.count)); central.le16(0); central.le16(0); central.le16(0)
