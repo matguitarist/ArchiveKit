@@ -68,7 +68,8 @@ extension Zip {
             try hash(entry, H.self, Work.Stop(cancel))
         }
 
-        /// Writes one entry to `file` (replaced when there), streaming.
+        /// Writes one entry to `file` (a file there is replaced; a folder there is refused with
+        /// `.exists`, never deleted), streaming.
         public func extract(_ entry: Entry, to file: URL, cancel: Shell.CancelFlag? = nil) async throws {
             try await Work.run(cancel) { stop in try extract([(entry, file)], stop) }
         }
@@ -99,6 +100,7 @@ extension Zip {
 
         /// Writes each entry to its file beside it first; nothing is replaced until every one is written whole.
         func extract(_ wanted: [(entry: Entry, file: URL)], _ stop: Work.Stop) throws {
+            try Staging.refuseFolders(wanted.map(\.file))
             var partials: [(partial: URL, file: URL)] = []
             do {
                 for item in wanted {

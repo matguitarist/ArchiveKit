@@ -1,5 +1,16 @@
 # Fix log
 
+## 2026-12-09 Extracting a file onto a folder deleted the folder
+
+Symptom: `Zip.extract("data.win", from: zip, to: Saves)` with `Saves` an existing folder returned without error;
+`Saves` and every save in it were gone, a file named `Saves` in their place. The same with `AnyArchive.extract`.
+Cause: the written file was swapped in with `Disposal.delete`, which is right for an old copy of the same file but
+removed whatever stood at the target, a whole folder included.
+Fix: `Staging.refuseFolders` throws `.exists(folder)` before anything is written, in `Zip.Opened.extract` (so
+`Zip.extract`) and both `AnyArchive.extract` calls.
+Rule: Code that replaces a target without asking may only replace the kind of thing it writes: a file for a file.
+Anything else at the target is the person's, and is refused, not disposed of.
+
 ## 2026-12-09 Reading a folder's name from a tarball returned its files glued together
 
 Symptom: `AnyArchive.read("Mod/", from: mod.tar.gz, …)` returned 8 bytes, "pak" and "café" one after the other,

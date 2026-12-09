@@ -173,7 +173,8 @@ public enum Zip {
         return try opened.hash(opened.file(named: name), H.self, stop)
     }
 
-    /// Writes one entry to `file` (replaced when there), streaming: nothing is held in memory.
+    /// Writes one entry to `file`, streaming: nothing is held in memory. A file there is replaced; a folder
+    /// there is refused with `.exists`, never deleted.
     public static func extract(_ entry: String, from zip: URL, to file: URL, cancel: Shell.CancelFlag? = nil) async throws {
         try await Work.run(cancel) { stop in try extract([entry: file], zip, stop) }
     }

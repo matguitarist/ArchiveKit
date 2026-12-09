@@ -98,6 +98,17 @@ enum Staging {
         }
     }
 
+    /// A real folder (not a link to one): never the target of a file's swap, which would delete it.
+    static func isFolder(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        return values?.isDirectory == true && values?.isSymbolicLink != true
+    }
+
+    /// `.exists` for the first target that is a folder.
+    static func refuseFolders(_ targets: some Sequence<URL>) throws {
+        if let folder = targets.first(where: isFolder) { throw ArchiveError.exists(folder) }
+    }
+
     static func isLink(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
     }

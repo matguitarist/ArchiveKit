@@ -115,7 +115,7 @@ public enum AnyArchive {
         return Zip.hex(hasher.finalize())
     }
 
-    /// Writes one entry to `file` (replaced when there), streaming.
+    /// Writes one entry to `file` (a file there is replaced; a folder there is refused with `.exists`), streaming.
     public static func extract(_ entry: String, from archive: URL, to file: URL, cancel: Shell.CancelFlag? = nil) async throws {
         try await Work.run(cancel) { stop in try extract(entry, archive, file, stop) }
     }
@@ -126,6 +126,7 @@ public enum AnyArchive {
     }
 
     private static func extract(_ name: String, _ archive: URL, _ file: URL, _ stop: Work.Stop) throws {
+        try Staging.refuseFolders([file])
         let partial = try Staging.file(beside: file, purpose: "partial")
         do {
             _ = try extractOne(name, archive, Shell.Options(stdout: .file(partial)), stop)
@@ -154,6 +155,7 @@ public enum AnyArchive {
         guard let first = sorted.first else { return }
         if let bad = sorted.first(where: { Safety.isUnsafe($0.key) }) { throw ArchiveError.unsafeEntry(bad.key) }
         if let folder = sorted.first(where: { $0.key.hasSuffix("/") }) { throw ArchiveError.missingEntry(folder.key) }
+        try Staging.refuseFolders(sorted.map(\.value))
         let staging = try Staging.folder(beside: first.value, purpose: "extracting")
         defer { try? FileManager.default.removeItem(at: staging) }
         // One pass; the archive is listed only when tar misses a name, for its own spelling.
