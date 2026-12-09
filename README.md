@@ -21,7 +21,7 @@ macOS 14 or later. Mac only: it runs ditto, unzip and tar through [ProcessKit](h
 SwiftPM (`Package.swift`):
 
 ```swift
-.package(url: "https://github.com/matguitarist/ArchiveKit", from: "0.2.0"),
+.package(url: "https://github.com/matguitarist/ArchiveKit", from: "0.3.0"),
 // in the target that handles archives:
 .product(name: "ArchiveKit", package: "ArchiveKit"),
 ```
@@ -32,7 +32,7 @@ XcodeGen (`project.yml`):
 packages:
   ArchiveKit:
     url: https://github.com/matguitarist/ArchiveKit
-    from: 0.2.0
+    from: 0.3.0
 targets:
   App:
     dependencies:
