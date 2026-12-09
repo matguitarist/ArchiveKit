@@ -38,6 +38,10 @@ struct ZipMaker {
         /// Unix mode with its type: 0o100644 a file, 0o120777 a symbolic link (data is its target), 0o040755 a folder.
         var mode: UInt32 = 0o100644
         var badCRC = false
+        /// A ZIP64 size (both sizes) or local header offset, written in a ZIP64 extra field with the
+        /// directory's own fields saturated: for zips that claim more than they hold.
+        var zip64Size: UInt64? = nil
+        var zip64Offset: UInt64? = nil
     }
 
     var items: [Item] = []
@@ -46,7 +50,9 @@ struct ZipMaker {
     mutating func folder(_ name: String) { items.append(Item(name: name, data: Data(), mode: 0o040755)) }
     mutating func link(_ name: String, to target: String) { items.append(Item(name: name, data: Data(target.utf8), mode: 0o120777)) }
 
-    func write(to url: URL, zip64: Bool = false) throws {
+    /// `recordOffset`, `directoryOffset` and `directorySize` replace what a ZIP64 zip's locator and record say.
+    func write(to url: URL, zip64: Bool = false, recordOffset: UInt64? = nil, directoryOffset: UInt64? = nil,
+               directorySize: UInt64? = nil) throws {
         var body = Data()
         var central = Data()
         for item in items {
@@ -58,17 +64,26 @@ struct ZipMaker {
             body.le16(UInt16(name.count)); body.le16(0); body.append(name); body.append(item.data)
             central.le32(0x0201_4b50); central.le16(0x0314); central.le16(20); central.le16(0x0800); central.le16(0)
             central.le16(0); central.le16(0x21); central.le32(crc)
-            central.le32(UInt32(item.data.count)); central.le32(UInt32(item.data.count))
-            central.le16(UInt16(name.count)); central.le16(0); central.le16(0); central.le16(0); central.le16(0)
-            central.le32(item.mode << 16); central.le32(offset); central.append(name)
+            var extra = Data()
+            if item.zip64Size != nil || item.zip64Offset != nil {
+                var values = Data()
+                if let size = item.zip64Size { values.le64(size); values.le64(size) }
+                if let local = item.zip64Offset { values.le64(local) }
+                extra.le16(0x0001); extra.le16(UInt16(values.count)); extra.append(values)
+            }
+            let size = item.zip64Size == nil ? UInt32(item.data.count) : 0xFFFF_FFFF
+            central.le32(size); central.le32(size)
+            central.le16(UInt16(name.count)); central.le16(UInt16(extra.count)); central.le16(0); central.le16(0); central.le16(0)
+            central.le32(item.mode << 16); central.le32(item.zip64Offset == nil ? offset : 0xFFFF_FFFF); central.append(name)
+            central.append(extra)
         }
         var end = Data()
         let count = UInt16(items.count)
         if zip64 {
-            let recordOffset = UInt64(body.count + central.count)
             end.le32(0x0606_4b50); end.le64(44); end.le16(45); end.le16(45); end.le32(0); end.le32(0)
-            end.le64(UInt64(items.count)); end.le64(UInt64(items.count)); end.le64(UInt64(central.count)); end.le64(UInt64(body.count))
-            end.le32(0x0706_4b50); end.le32(0); end.le64(recordOffset); end.le32(1)
+            end.le64(UInt64(items.count)); end.le64(UInt64(items.count))
+            end.le64(directorySize ?? UInt64(central.count)); end.le64(directoryOffset ?? UInt64(body.count))
+            end.le32(0x0706_4b50); end.le32(0); end.le64(recordOffset ?? UInt64(body.count + central.count)); end.le32(1)
             end.le32(0x0605_4b50); end.le16(0); end.le16(0); end.le16(0xFFFF); end.le16(0xFFFF)
             end.le32(0xFFFF_FFFF); end.le32(0xFFFF_FFFF); end.le16(0)
         } else {

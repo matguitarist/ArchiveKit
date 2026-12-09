@@ -33,7 +33,18 @@ public enum Zip {
 
     /// The total uncompressed size, to show before unpacking.
     public static func uncompressedSize(_ zip: URL) throws(ArchiveError) -> UInt64 {
-        try entries(zip).reduce(0) { $0 + $1.size }
+        try totalSize(entries(zip))
+    }
+
+    /// The sizes added up; `.damaged` when a zip claims more than 2^64 bytes in all.
+    static func totalSize(_ entries: [Entry]) throws(ArchiveError) -> UInt64 {
+        var total: UInt64 = 0
+        for entry in entries {
+            let (sum, wrapped) = total.addingReportingOverflow(entry.size)
+            guard !wrapped else { throw .damaged("sizes past 2^64") }
+            total = sum
+        }
+        return total
     }
 
     /// The first entry that would land outside the folder it's unpacked into, or nil when all are safe:
@@ -92,7 +103,7 @@ public enum Zip {
         let entries = try entries(zip)
         if let bad = unsafeEntry(entries) { throw ArchiveError.unsafeEntry(bad) }
         if let maxEntries, entries.count > maxEntries { throw ArchiveError.tooLarge }
-        if let maxBytes, entries.reduce(0, { $0 + $1.size }) > maxBytes { throw ArchiveError.tooLarge }
+        if let maxBytes, try totalSize(entries) > maxBytes { throw ArchiveError.tooLarge }
         if !replacing, FileManager.default.fileExists(atPath: folder.path) { throw ArchiveError.exists(folder) }
 
         let staging = try Staging.folder(beside: folder, purpose: "unpacking")

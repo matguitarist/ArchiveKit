@@ -63,8 +63,10 @@ let content = Zip.contentFolder(unpacked)
 ```
 
 Refused, with nothing written (`ArchiveError.unsafeEntry(name)`): absolute paths (`/`, `\\`), drive letters
-(`C:`), any `..` part, a symbolic link pointing out of the folder, and any entry inside a symbolic link (a link to a
-folder, then a file written through it). After unpacking, every link is checked again.
+(`C:`), any `..` part, a symbolic link pointing out of the folder (followed through the zip's other links, as the
+system does: `y -> d/x/../..` with `d/x -> ..` points out), and any entry inside a symbolic link (a link to a folder,
+then a file written through it). After unpacking, every link is resolved on disk (realpath) and compared with the
+folder again. A zip whose numbers don't add up (ZIP64 offsets near 2^64, sizes past 2^64 in all) throws `.damaged`.
 
 ditto doesn't check CRCs; call `try await Zip.test(zip)` first when a damaged download must be caught.
 

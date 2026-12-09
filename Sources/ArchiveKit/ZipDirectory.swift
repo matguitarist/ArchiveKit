@@ -48,12 +48,15 @@ extension Zip {
         if directorySize == 0xFFFF_FFFF || directoryOffset == 0xFFFF_FFFF, !hasLocator { throw .damaged("no ZIP64 locator") }
         if hasLocator, count == 0xFFFF || directorySize == 0xFFFF_FFFF || directoryOffset == 0xFFFF_FFFF {
             let record = data.le64(locator + 8)
-            guard record + 56 <= UInt64(data.count), data.le32(Int(record)) == 0x0606_4b50 else { throw .damaged("no ZIP64 record") }
+            // Every number here comes from the file: compared without adding, so nothing near 2^64 wraps around.
+            guard record <= UInt64(data.count), UInt64(data.count) - record >= 56, data.le32(Int(record)) == 0x0606_4b50 else { throw .damaged("no ZIP64 record") }
             count = data.le64(Int(record) + 32)
             directorySize = data.le64(Int(record) + 40)
             directoryOffset = data.le64(Int(record) + 48)
         }
-        guard directoryOffset + directorySize <= UInt64(data.count) else { throw .damaged("directory past the end") }
+        guard directoryOffset <= UInt64(data.count), directorySize <= UInt64(data.count) - directoryOffset else {
+            throw .damaged("directory past the end")
+        }
 
         var entries: [Entry] = []
         entries.reserveCapacity(Int(min(count, 1_000_000)))
@@ -87,6 +90,8 @@ extension Zip {
                 }
                 x += 4 + length
             }
+            // A local header must start inside the file: past it, every later sum would be past 2^64 or nowhere.
+            guard local < UInt64(data.count) else { throw .damaged("entry past the end") }
             // Unix (3) and macOS (19) keep the file type in the top half of the external attributes.
             let mode = (madeBy == 3 || madeBy == 19) ? (external >> 16) & 0o170000 : 0
             let isSymlink = mode == 0o120000
@@ -102,7 +107,7 @@ extension Zip {
     /// A symbolic link's target: its entry's data, stored or deflated. Nil when it can't be read,
     /// which counts as unsafe.
     private static func linkTarget(in data: Data, localHeader: UInt64, method: UInt16, compressedSize: UInt64, size: UInt64) -> String? {
-        guard size <= 4096, compressedSize <= 64 * 1024, localHeader + 30 <= UInt64(data.count) else { return nil }
+        guard size <= 4096, compressedSize <= 64 * 1024, localHeader <= UInt64(data.count), UInt64(data.count) - localHeader >= 30 else { return nil }
         let local = Int(localHeader)
         guard data.le32(local) == 0x0403_4b50 else { return nil }
         let start = local + 30 + Int(data.le16(local + 26)) + Int(data.le16(local + 28))

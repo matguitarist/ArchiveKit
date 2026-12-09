@@ -53,6 +53,67 @@ import Testing
         try await expectRefused(maker)
     }
 
+    @Test func refusesALinkClimbingOutThroughAnotherLink() async throws {
+        // d/x is the root, so d/x/../.. is the root's grandparent, though it reads as "." when spelled out.
+        var maker = ZipMaker()
+        maker.folder("d/")
+        maker.link("d/x", to: "..")
+        maker.link("y", to: "d/x/../..")
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try maker.write(to: root.appending(path: "chain.zip"))
+        #expect(Zip.unsafeEntry(try Zip.entries(root.appending(path: "chain.zip"))) == "y")
+        try await expectRefused(maker)
+    }
+
+    @Test func refusesALinkChainNamedInAnotherCaseOrLater() async throws {
+        var maker = ZipMaker()
+        maker.link("y", to: "D/X/../..")
+        maker.folder("d/")
+        maker.link("d/x", to: "..")
+        try await expectRefused(maker)
+        var looping = ZipMaker()
+        looping.link("a", to: "b")
+        looping.link("b", to: "a/..")
+        try await expectRefused(looping)
+    }
+
+    @Test func linksThroughLinksInsideTheFolderAreKept() async throws {
+        // A framework's layout: Current points at A, and the top names point through Current.
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        maker.file("Kit.framework/Versions/A/Kit", "binary")
+        maker.link("Kit.framework/Versions/Current", to: "A")
+        maker.link("Kit.framework/Kit", to: "Versions/Current/Kit")
+        maker.link("Kit.framework/Up", to: "Versions/Current/..")
+        let zip = root.appending(path: "kit.zip")
+        try maker.write(to: zip)
+        #expect(Zip.unsafeEntry(try Zip.entries(zip)) == nil)
+        let out = root.appending(path: "out")
+        try await Zip.unpack(zip, into: out)
+        #expect(readText(out.appending(path: "Kit.framework/Kit")) == "binary")
+    }
+
+    @Test func afterUnpackingAChainedLinkPointingOutIsFound() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "unpacked/inner")
+        try FileManager.default.createDirectory(at: folder.appending(path: "d"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: folder.appending(path: "d/x").path, withDestinationPath: "..")
+        try FileManager.default.createSymbolicLink(atPath: folder.appending(path: "y").path, withDestinationPath: "d/x/../..")
+        #expect(Safety.escapingLink(in: folder) == "y")
+        // Dangling, but writing through it later would land outside.
+        try FileManager.default.removeItem(at: folder.appending(path: "y"))
+        try FileManager.default.createSymbolicLink(atPath: folder.appending(path: "z").path, withDestinationPath: "d/x/../../nothing/here")
+        #expect(Safety.escapingLink(in: folder) == "z")
+        try FileManager.default.removeItem(at: folder.appending(path: "z"))
+        #expect(Safety.escapingLink(in: folder) == nil)
+        // A folder reached through /var (really /private/var) still counts as itself.
+        try FileManager.default.createSymbolicLink(atPath: folder.appending(path: "self").path, withDestinationPath: folder.path)
+        #expect(Safety.escapingLink(in: folder) == nil)
+    }
+
     @Test func refusesAFileWrittenThroughALink() async throws {
         let outside = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: outside) }

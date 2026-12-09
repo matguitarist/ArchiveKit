@@ -23,7 +23,9 @@ extension Zip {
         guard let header = try handle.read(upToCount: 30), header.count == 30, header.le32(0) == 0x0403_4b50 else {
             throw ArchiveError.damaged("no local header for \(entry.name)")
         }
-        try handle.seek(toOffset: entry.offset + 30 + UInt64(header.le16(26)) + UInt64(header.le16(28)))
+        let (start, wrapped) = entry.offset.addingReportingOverflow(30 + UInt64(header.le16(26)) + UInt64(header.le16(28)))
+        guard !wrapped else { throw ArchiveError.damaged("no local header for \(entry.name)") }
+        try handle.seek(toOffset: start)
         var crc = CRC32()
         var produced: UInt64 = 0
         func emit(_ data: Data) throws {
