@@ -204,7 +204,8 @@ UniqueName.name(for: "My.Project", in: folder, isFolder: true)
 
 ## Errors
 
-`ArchiveError`: `notAZip(size:)`, `damaged`, `unsafeEntry`, `tooLarge`, `missingEntry`, `exists`,
+`ArchiveError`: `notAZip(size:)` (`size` 0: an empty file), `unreadable` (missing, a folder, or not allowed to read it),
+`damaged`, `unsafeEntry`, `tooLarge`, `missingEntry`, `exists`,
 `nothingToBackUp`, `notABackup`, `toolFailed` (the tool's last words). Each has a sentence to show in
 `localizedDescription`, in French when the app runs in French (`Bundle.main.preferredLocalizations`, so the app's
 own language setting counts) and in English otherwise; `error.message(language: "fr")` picks one yourself. Cancelling

@@ -36,7 +36,25 @@ import Testing
         let empty = root.appending(path: "empty.zip")
         try Data().write(to: empty)
         #expect(throws: ArchiveError.notAZip(size: 0)) { try Zip.entries(empty) }
-        #expect(throws: ArchiveError.notAZip(size: 0)) { try Zip.entries(root.appending(path: "missing.zip")) }
+    }
+
+    @Test func aMissingOrUnreadableFileSaysSoRatherThanEmpty() throws {
+        let root = try temporaryFolder()
+        defer {
+            chmod(root.appending(path: "locked.zip").path, 0o644)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let missing = root.appending(path: "missing.zip")
+        #expect(throws: ArchiveError.unreadable(missing)) { try Zip.entries(missing) }
+        #expect(throws: ArchiveError.unreadable(root)) { try Zip.entries(root) }
+        var maker = ZipMaker()
+        maker.file("a.txt", "a")
+        let locked = root.appending(path: "locked.zip")
+        try maker.write(to: locked)
+        chmod(locked.path, 0)
+        #expect(throws: ArchiveError.unreadable(locked)) { try Zip.entries(locked) }
+        #expect(ArchiveError.unreadable(missing).message(language: "en").contains("“missing.zip” can't be read"))
+        #expect(ArchiveError.unreadable(missing).message(language: "fr").contains("ne peut pas être lu"))
     }
 
     @Test func aCutZipIsDamaged() throws {

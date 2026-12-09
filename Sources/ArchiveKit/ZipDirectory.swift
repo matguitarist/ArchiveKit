@@ -28,7 +28,7 @@ extension Zip {
     /// Reads the central directory (ZIP64 too) of a zip file.
     static func readDirectory(_ url: URL) throws(ArchiveError) -> [Entry] {
         let data: Data
-        do { data = try Data(contentsOf: url, options: .alwaysMapped) } catch { throw .notAZip(size: 0) }
+        do { data = try Data(contentsOf: url, options: .alwaysMapped) } catch { throw .unreadable(url) }
         guard data.count >= 4, data[data.startIndex] == 0x50, data[data.startIndex + 1] == 0x4B else {
             throw .notAZip(size: Int64(data.count))
         }

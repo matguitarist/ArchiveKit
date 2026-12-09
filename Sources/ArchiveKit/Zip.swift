@@ -20,6 +20,10 @@ public enum Zip {
     /// Every entry, from the zip's central directory (ZIP64 too). Reads only the directory.
     public static func entries(_ zip: URL) throws(ArchiveError) -> [Entry] {
         guard isZip(zip) else {
+            // Missing, a folder, or not ours to read: say so, rather than "empty".
+            guard let handle = try? FileHandle(forReadingFrom: zip) else { throw .unreadable(zip) }
+            defer { try? handle.close() }
+            do { _ = try handle.read(upToCount: 1) } catch { throw .unreadable(zip) }
             let size = (try? zip.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             throw .notAZip(size: Int64(size))
         }

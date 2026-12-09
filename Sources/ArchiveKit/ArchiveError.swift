@@ -9,6 +9,8 @@ import Foundation
 public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
     /// The file doesn't start like a zip. `size` is its size in bytes, to tell an empty or cut download.
     case notAZip(size: Int64)
+    /// The file isn't there, is a folder, or this app may not read it.
+    case unreadable(URL)
     /// Its records are cut or don't add up.
     case damaged(String)
     /// An entry that would land outside the folder: an absolute path, "..", a drive letter, or a
@@ -37,6 +39,7 @@ public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
     private var english: String {
         switch self {
         case .notAZip(let size): size == 0 ? "This file is empty, not a zip." : "This file isn't a zip."
+        case .unreadable(let url): "“\(url.lastPathComponent)” can't be read: it isn't there, or this app isn't allowed to open it."
         case .damaged(let why): "This zip is damaged (\(why))."
         case .unsafeEntry(let name): "This archive tries to write outside its folder (“\(name)”), so nothing was unpacked."
         case .tooLarge: "This archive is too large."
@@ -52,6 +55,7 @@ public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
     private var french: String {
         switch self {
         case .notAZip(let size): size == 0 ? "Ce fichier est vide, ce n’est pas un zip." : "Ce fichier n’est pas un zip."
+        case .unreadable(let url): "«\u{00A0}\(url.lastPathComponent)\u{00A0}» ne peut pas être lu\u{00A0}: il est introuvable, ou cette app n’a pas le droit de l’ouvrir."
         case .damaged(let why): "Ce zip est endommagé (\(why))."
         case .unsafeEntry(let name): "Cette archive tente d’écrire hors de son dossier («\u{00A0}\(name)\u{00A0}»), rien n’a donc été décompressé."
         case .tooLarge: "Cette archive est trop volumineuse."
