@@ -430,9 +430,12 @@ public enum Zip {
         return pattern
     }
 
-    static func failure(_ output: Shell.Output) -> String {
-        guard output.message.isEmpty else { return output.message }
-        return ArchiveError.isFrench(ArchiveError.appLanguage)
+    /// What `.toolFailed` says, in the app's language: the tool's own last words (English, from the tool), inside a
+    /// French sentence naming the tool when the app runs in French; its exit status when it said nothing.
+    static func failure(_ output: Shell.Output, language: String = ArchiveError.appLanguage) -> String {
+        let french = ArchiveError.isFrench(language)
+        guard output.message.isEmpty else { return french ? "\(output.name) a échoué\u{00A0}: \(output.message)" : output.message }
+        return french
             ? "\(output.name) a échoué (code de sortie \(output.status))."
             : "\(output.name) failed (exit status \(output.status))."
     }

@@ -30,7 +30,8 @@ public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
     case missingTool(String)
     /// The file isn't a CHD this reads (version 5), or it holds something chdman can't turn back into files.
     case notACHD
-    /// ditto, unzip, zip, tar or chdman failed; its last words.
+    /// ditto, unzip, zip, tar or chdman failed: its last words (English, from the tool), inside a French sentence
+    /// naming the tool when the app runs in French. Written in the app's language when thrown.
     case toolFailed(String)
 
     public var errorDescription: String? { message(language: Self.appLanguage) }

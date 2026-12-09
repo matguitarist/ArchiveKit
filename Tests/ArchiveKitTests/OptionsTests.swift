@@ -356,4 +356,24 @@ func md5(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(fo
         #expect(ArchiveError.nothingToBackUp.message(language: "fr") == "Il n’y a rien à sauvegarder.")
         #expect(ArchiveError.toolFailed("tar: boom").message(language: "fr") == "tar: boom")
     }
+
+    /// A tool's own words are English: in French they come inside a French sentence that names the tool.
+    @Test func aToolsEnglishWordsAreWrappedInFrench() async throws {
+        let output = try await Shell.run("/usr/bin/tar", ["-tf", "/nonexistent/x.tar"])
+        #expect(!output.succeeded && !output.message.isEmpty)
+        #expect(Zip.failure(output, language: "en") == output.message)
+        #expect(Zip.failure(output, language: "fr") == "tar a échoué\u{00A0}: \(output.message)")
+        let silent = try await Shell.run("/usr/bin/false")
+        #expect(Zip.failure(silent, language: "fr") == "false a échoué (code de sortie 1).")
+        #expect(Zip.failure(silent, language: "en") == "false failed (exit status 1).")
+    }
+
+    /// A tool that isn't there or can't start: ArchiveKit's own error, not ProcessKit's English one.
+    @Test func aToolThatCantStartIsAnArchiveError() throws {
+        #expect(throws: ArchiveError.missingTool("nope")) { try Tool.run("/nonexistent/nope", [], stop: Work.Stop()) }
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeText("not a program", to: root.appending(path: "plain"))
+        #expect(throws: ArchiveError.missingTool("plain")) { try Tool.run(root.appending(path: "plain").path, [], stop: Work.Stop()) }
+    }
 }

@@ -79,9 +79,18 @@ enum Work {
 
 /// ditto, unzip, zip, tar and chdman through ProcessKit, stopped by the work's `Stop`.
 enum Tool {
+    /// A tool that isn't there or can't start throws `ArchiveError.missingTool` (in the app's language), not
+    /// ProcessKit's English `ShellError`.
     static func run(_ tool: String, _ arguments: [String], _ options: Shell.Options = Shell.Options(), stop: Work.Stop) throws -> Shell.Output {
         try Work.check(stop)
-        return try stop.run(tool, arguments, options)
+        do {
+            return try stop.run(tool, arguments, options)
+        } catch let error as ShellError {
+            switch error {
+            case .notFound, .couldNotStart: throw ArchiveError.missingTool((tool as NSString).lastPathComponent)
+            case .timedOut(let output), .failed(let output): throw ArchiveError.toolFailed(Zip.failure(output))
+            }
+        }
     }
 
     /// Runs `tool` with its stdout written to `file`, at most `limit` bytes: past it the tool is stopped and

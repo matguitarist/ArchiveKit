@@ -1,5 +1,16 @@
 # Fix log
 
+## 2026-12-09 A French app showed a tool's English error
+
+Symptom: in French, a failed unpack showed "ditto: Couldn't read PKZip signature" alone; a missing tool showed
+ProcessKit's "… isn't installed on this Mac."
+Cause: `Zip.failure` passed the tool's own words through as the whole message, translated only the fallback, and
+`Tool.run` let ProcessKit's `ShellError` (English only) escape.
+Fix: `Zip.failure(_:language:)` wraps the words in French: "ditto a échoué : …". `Tool.run` turns `ShellError.notFound`
+and `.couldNotStart` into `ArchiveError.missingTool`, and a timeout or failure into `.toolFailed`.
+Rule: Text from another layer (a tool, another kit) is a quote: put it inside a sentence in the app's language, and
+convert another kit's errors at the boundary.
+
 ## 2026-12-09 maxBytes let through a zip that lied about its sizes
 
 Symptom: a zip declaring 1000 bytes for an entry whose deflated data holds 1 MB passed `Zip.unpack(…, maxBytes: 2000)`
