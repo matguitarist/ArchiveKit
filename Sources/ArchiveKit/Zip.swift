@@ -148,21 +148,14 @@ public enum Zip {
     }
 
     private static func read(_ name: String, _ zip: URL, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
-        let found = try entry(named: name, in: zip)
-        if found.size > UInt64(limit) { throw ArchiveError.tooLarge }
-        var data = Data()
-        data.reserveCapacity(Int(found.size))
-        try stream(found, in: zip, stop: stop) { chunk in
-            guard data.count + chunk.count <= limit else { throw ArchiveError.tooLarge }
-            data.append(chunk)
-        }
-        return data
+        let opened = try open(zip)
+        return try opened.read(opened.file(named: name), limit, stop)
     }
 
     /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread: a 4 GB disc image
     /// is never held in memory nor written anywhere. Checked against the entry's CRC at the end (`.damaged`).
     public static func stream(_ entry: String, from zip: URL, cancel: Shell.CancelFlag? = nil, chunk: (Data) throws -> Void) throws {
-        try stream(Zip.entry(named: entry, in: zip), in: zip, stop: cancel ?? Shell.CancelFlag(), chunk)
+        try stream(open(zip).file(named: entry), in: zip, stop: cancel ?? Shell.CancelFlag(), chunk)
     }
 
     /// One entry's hash, streamed: `Insecure.MD5.self`, `SHA256.self`… Lowercase hex.
@@ -176,9 +169,8 @@ public enum Zip {
     }
 
     private static func hash<H: HashFunction>(_ name: String, _ zip: URL, _ function: H.Type, _ stop: Shell.CancelFlag) throws -> String {
-        var hasher = H()
-        try stream(entry(named: name, in: zip), in: zip, stop: stop) { hasher.update(data: $0) }
-        return hex(hasher.finalize())
+        let opened = try open(zip)
+        return try opened.hash(opened.file(named: name), H.self, stop)
     }
 
     /// Writes one entry to `file` (replaced when there), streaming: nothing is held in memory.
@@ -203,21 +195,9 @@ public enum Zip {
     }
 
     private static func extract(_ wanted: [String: URL], _ zip: URL, _ stop: Shell.CancelFlag) throws {
-        let all = try entries(zip)
-        var partials: [(partial: URL, file: URL)] = []
-        do {
-            for (name, file) in wanted.sorted(by: { $0.key < $1.key }) {
-                guard let found = all.first(where: { $0.name == name && !$0.isDirectory }) else { throw ArchiveError.missingEntry(name) }
-                let partial = try Staging.file(beside: file, purpose: "partial")
-                partials.append((partial, file))
-                try write(to: partial) { sink in try stream(found, in: zip, stop: stop, sink) }
-            }
-            try Work.check(stop)
-            for item in partials { try Staging.swap(item.partial, into: item.file, dispose: Disposal.delete.callAsFunction) }
-        } catch {
-            for item in partials { try? FileManager.default.removeItem(at: item.partial) }
-            throw error
-        }
+        let opened = try open(zip)
+        let items = try wanted.sorted(by: { $0.key < $1.key }).map { (entry: try opened.file(named: $0.key), file: $0.value) }
+        try opened.extract(items, stop)
     }
 
     /// Checks every entry's data against its CRC (unzip -t). Throws `.toolFailed` when one is damaged.

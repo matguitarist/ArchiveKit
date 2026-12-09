@@ -5,12 +5,6 @@ import ProcessKit
 import zlib
 
 extension Zip {
-    /// The file entry with that exact name.
-    static func entry(named name: String, in zip: URL) throws -> Entry {
-        guard let found = try entries(zip).first(where: { $0.name == name && !$0.isDirectory }) else { throw ArchiveError.missingEntry(name) }
-        return found
-    }
-
     /// An entry's bytes in chunks of at most 1 MB, checked against its size and CRC at the end. Stored and
     /// deflated entries (nearly all) are read straight from the zip; other methods go through unzip.
     static func stream(_ entry: Entry, in zip: URL, stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
