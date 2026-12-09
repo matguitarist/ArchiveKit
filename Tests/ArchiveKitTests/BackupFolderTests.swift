@@ -18,11 +18,62 @@ import Testing
         let first = try await store.backUp(from: try saves(root), label: "Before restore", date: date)
         let second = try await store.backUp(from: try saves(root), label: "Before restore", date: date)
         #expect(first.name == BackupFolder.stamp(date) + " - Before restore")
-        #expect(second.name == BackupFolder.stamp(date) + " - Before restore 2")
+        #expect(second.name == BackupFolder.stamp(date) + " 2 - Before restore")
         #expect(second.label == "Before restore")
         #expect(first.size > 0)
         #expect(try fileNames(first.url) == ["save1", "config.ini"])
         #expect(store.list().map(\.name) == [second.name, first.name])
+    }
+
+    @Test func aLabelEndingInANumberStaysWhole() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BackupFolder(root: root.appending(path: "Backups"), disposal: .delete)
+        let date = Date(timeIntervalSince1970: 1_764_000_000)
+        let first = try await store.backUp(from: try saves(root), label: "World 3", date: date)
+        let twin = try await store.backUp(from: try saves(root), label: "World 3", date: date)
+        #expect(first.label == "World 3")
+        #expect(twin.label == "World 3")
+        #expect(twin.name == BackupFolder.stamp(date) + " 2 - World 3")
+        #expect(store.list().map(\.name) == [twin.name, first.name])
+        let named = try await store.backUp(from: try saves(root), name: "Slot 2")
+        #expect(named.label == nil && named.name == "Slot 2")
+    }
+
+    @Test func hiddenItemsNamedOnPurposeAreBackedUp() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BackupFolder(root: root.appending(path: "B"), disposal: .delete)
+        let folder = try saves(root)
+        try writeText("hidden", to: folder.appending(path: ".config/settings.json"))
+        let backup = try await store.backUp(from: folder, items: [".config", "save1"], macMetadata: false)
+        #expect(try fileNames(backup.url) == [".config/settings.json", "save1"])
+    }
+
+    @Test func aRestoreOfItemsThatFailsHalfwayChangesNothing() async throws {
+        let root = try temporaryFolder()
+        let locked = root.appending(path: "Saves/Sub")
+        defer {
+            chmod(locked.path, 0o755)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = BackupFolder(root: root.appending(path: "B"), disposal: .delete)
+        let savesFolder = root.appending(path: "Saves")
+        try writeText("farm A", to: savesFolder.appending(path: "A_1/SaveGameInfo"))
+        try writeText("farm B", to: savesFolder.appending(path: "Sub/B_2/SaveGameInfo"))
+        let backup = try await store.backUp(from: savesFolder, items: ["A_1", "Sub/B_2"])
+        try writeText("farm A later", to: savesFolder.appending(path: "A_1/SaveGameInfo"))
+        try writeText("farm B later", to: savesFolder.appending(path: "Sub/B_2/SaveGameInfo"))
+        // Sub can't be changed: B_2 can't be moved out, after A_1 already was.
+        chmod(locked.path, 0o555)
+        await #expect(throws: (any Error).self) { try await store.restore(backup, into: savesFolder, items: ["A_1", "Sub/B_2"]) }
+        #expect(readText(savesFolder.appending(path: "A_1/SaveGameInfo")) == "farm A later")
+        #expect(readText(savesFolder.appending(path: "Sub/B_2/SaveGameInfo")) == "farm B later")
+        #expect(contents(root).allSatisfy { !$0.split(separator: "/").contains { $0.hasPrefix(".") } }, "\(contents(root))")
+        chmod(locked.path, 0o755)
+        try await store.restore(backup, into: savesFolder, items: ["A_1", "Sub/B_2"])
+        #expect(readText(savesFolder.appending(path: "A_1/SaveGameInfo")) == "farm A")
+        #expect(readText(savesFolder.appending(path: "Sub/B_2/SaveGameInfo")) == "farm B")
     }
 
     @Test func aNameOfTheAppsOwn() async throws {

@@ -172,7 +172,8 @@ try await AnyArchive.unpack(sevenZip, into: work)
 ```swift
 let backups = BackupFolder(root: appSupport.appending(path: "SaveBackups"))   // disposal: .trash by default
 
-// "2026-11-24 14.05.09 - Before restore.zip"; " 2" when one was made the same second.
+// "2026-11-24 14.05.09 - Before restore.zip"; "2026-11-24 14.05.09 2 - Before restore.zip" when one was made the same
+// second, so a label ending in a number ("World 3") reads back whole. Hidden items are backed up when named.
 try await backups.backUp(from: saves, label: "Before restore")
 // Your own name, some items only, the folder itself at the top, a plain zip.
 try await backups.backUp(from: savesFolder, items: ["Mats_391030616"], name: "\(profile) \(stamp)", macMetadata: false)
@@ -192,7 +193,8 @@ try backups.delete(list[0])
 ```
 
 A restore unpacks beside the folder, checks it (`accept`, the app's own test that the content is its files), and
-swaps it in; the replaced folder or items go to `disposal`. Nothing changes when the zip is damaged, unsafe or not
+swaps it in; the replaced folder or items go to `disposal`. Items are swapped all together: when one can't be moved,
+the ones already moved go back. Backups made by earlier versions named a twin "… - Auto 2"; its label now reads "Auto 2". Nothing changes when the zip is damaged, unsafe or not
 accepted (`ArchiveError.notABackup`). Make a "Before restore" backup first when the current files matter.
 
 ## Unique names

@@ -15,12 +15,17 @@ public struct BackupFolder: Sendable {
         public var id: URL { url }
         /// The file name without ".zip".
         public var name: String { url.deletingPathExtension().lastPathComponent }
-        /// What follows " - " in the name ("Before restore"), without the number a same-second twin got.
+        /// What follows " - " in the name ("Before restore", "World 3"), as it was given. A same-second twin
+        /// gets its number before the " - " ("… 14.05.09 2 - Before restore"), so a label ending in a number stays whole.
         public var label: String? {
             guard let range = name.range(of: " - ") else { return nil }
-            let rest = String(name[range.upperBound...])
-            let number = UniqueName.number(in: rest)
-            return number > 1 ? String(rest.dropLast(" \(number)".count)) : rest
+            return String(name[range.upperBound...])
+        }
+
+        /// The number a same-second twin got: 2 for "… 14.05.09 2 - Auto" and for "… 14.05.09 2"; 1 otherwise.
+        var twin: Int {
+            guard let range = name.range(of: " - ") else { return UniqueName.number(in: name) }
+            return UniqueName.number(in: String(name[..<range.lowerBound]))
         }
     }
 
@@ -56,11 +61,11 @@ public struct BackupFolder: Sendable {
 
     /// Zips `folder` into a new backup and returns it.
     /// - Parameters:
-    ///   - items: names inside `folder` to back up, at the top of the zip; nil for everything in it.
-    ///     Names that aren't there are skipped.
+    ///   Names that aren't there are skipped; items keep their path at the top of the zip.
     ///   - keepParent: the folder itself as the zip's top entry; false puts its content at the top.
-    ///   - name: the file name without ".zip"; nil for the date stamp. " - label" follows it, and " 2",
-    ///     " 3" when it's taken.
+    ///   - items: names inside `folder` to back up, hidden ones too (".config"); nil for everything in it.
+    ///   - name: the file name without ".zip"; nil for the date stamp. " 2", " 3" follow it when it's taken,
+    ///     then " - label".
     ///   - date: the backup's date: its name's stamp when `name` is nil, and the zip's creation and
     ///     modification dates either way, so `list()` sorts and shows it by this date.
     ///   - macMetadata: false for a plain zip other tools (and other systems) read the same.
@@ -73,14 +78,20 @@ public struct BackupFolder: Sendable {
         cancel: Shell.CancelFlag? = nil
     ) async throws -> Backup {
         let files = FileManager.default
-        let present = (items ?? ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []))
-            .filter { !$0.hasPrefix(".") && files.fileExists(atPath: folder.appending(path: $0).path) }
+        // Hidden files are left out of "everything", never out of the names the app asked for (".config").
+        let present = (items ?? ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") })
+            .filter { files.fileExists(atPath: folder.appending(path: $0).path) }
         guard !present.isEmpty else { throw ArchiveError.nothingToBackUp }
         try files.createDirectory(at: root, withIntermediateDirectories: true)
 
-        var base = clean(name ?? Self.stamp(date))
-        if let label, !label.isEmpty { base += " - " + clean(label) }
-        let zip = UniqueName.url(for: base + ".zip", in: root)
+        let base = clean(name ?? Self.stamp(date))
+        let suffix = label.map { $0.isEmpty ? "" : " - " + clean($0) } ?? ""
+        var zip = root.appending(path: base + suffix + ".zip")
+        var number = 2
+        while files.fileExists(atPath: zip.path) {
+            zip = root.appending(path: "\(base) \(number)\(suffix).zip")
+            number += 1
+        }
         try await Zip.pack(folder, to: zip, items: items == nil ? nil : present, keepParent: keepParent, macMetadata: macMetadata, cancel: cancel)
         try? files.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: zip.path)
         return try backup(at: zip)
@@ -100,7 +111,7 @@ public struct BackupFolder: Sendable {
     /// Newest first; two made in the same second by the number the second one got.
     static func newerFirst(_ a: Backup, _ b: Backup) -> Bool {
         if a.date != b.date { return a.date > b.date }
-        let numberA = UniqueName.number(in: a.name), numberB = UniqueName.number(in: b.name)
+        let numberA = a.twin, numberB = b.twin
         if numberA != numberB { return numberA > numberB }
         return a.name > b.name
     }
@@ -121,8 +132,8 @@ public struct BackupFolder: Sendable {
     ///
     /// The zip is checked and unpacked beside `folder` first. Without `items`, its content (its top, or
     /// its only folder when it holds one folder) replaces `folder` in one move, and the old folder goes
-    /// to `disposal`. With `items`, each of those top-level names replaces the one in `folder`; the
-    /// others stay. Make a "Before restore" backup first when the current files matter.
+    /// to `disposal`. With `items`, those names replace the ones in `folder` all together: when one can't be
+    /// moved, those already moved go back and nothing changes. The others stay. Make a "Before restore" backup first when the current files matter.
     /// - Parameters:
     ///   - keepsTopFolder: the zip's top folder is restored as itself: a backup of "Mats_391030616" (made
     ///     with `keepParent`) replaces `folder`/Mats_391030616 and the other saves stay. With `items`
@@ -155,9 +166,8 @@ public struct BackupFolder: Sendable {
             let present = items.filter { !Safety.isUnsafe($0) && files.fileExists(atPath: content.appending(path: $0).path) }
             guard !present.isEmpty else { throw ArchiveError.notABackup }
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
-            for item in present {
-                try Staging.swap(content.appending(path: item), into: folder.appending(path: item), dispose: disposal.callAsFunction)
-            }
+            try Staging.swap(present.map { (content.appending(path: $0), folder.appending(path: $0)) }, beside: folder,
+                             dispose: disposal.callAsFunction)
         } else {
             try Staging.swap(content, into: folder, dispose: disposal.callAsFunction)
         }

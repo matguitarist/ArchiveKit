@@ -48,6 +48,47 @@ enum Staging {
         if (try? files.contentsOfDirectory(atPath: holder.path))?.isEmpty == true { try? files.removeItem(at: holder) }
     }
 
+    /// Puts each `incoming` at its `target`, all or none: what was there is moved aside first (into a hidden
+    /// folder beside `anchor`, under its own name), then the new ones go in. When any move fails, the new
+    /// ones go back to where they came from and the old ones to their places, and the error is thrown.
+    /// The old ones go to `dispose` only once every new one is in place.
+    static func swap(_ pairs: [(incoming: URL, target: URL)], beside anchor: URL, dispose: (URL) throws -> Void) throws {
+        let files = FileManager.default
+        guard !pairs.isEmpty else { return }
+        let holder = try folder(beside: anchor, purpose: "old")
+        var asideOld: [(old: URL, target: URL)] = []
+        var placed: [(incoming: URL, target: URL)] = []
+        var madeFolders: [URL] = []
+        do {
+            for (index, pair) in pairs.enumerated() {
+                let parent = pair.target.deletingLastPathComponent()
+                if !files.fileExists(atPath: parent.path) {
+                    try files.createDirectory(at: parent, withIntermediateDirectories: true)
+                    madeFolders.append(parent)
+                }
+                guard files.fileExists(atPath: pair.target.path) || isLink(pair.target) else { continue }
+                let slot = holder.appending(path: String(index), directoryHint: .isDirectory)
+                try files.createDirectory(at: slot, withIntermediateDirectories: false)
+                let old = slot.appending(path: pair.target.lastPathComponent)
+                try files.moveItem(at: pair.target, to: old)
+                asideOld.append((old, pair.target))
+            }
+            for pair in pairs {
+                try files.moveItem(at: pair.incoming, to: pair.target)
+                placed.append(pair)
+            }
+        } catch {
+            for pair in placed.reversed() { try? files.moveItem(at: pair.target, to: pair.incoming) }
+            for item in asideOld.reversed() { try? files.moveItem(at: item.old, to: item.target) }
+            for made in madeFolders.reversed() { try? files.removeItem(at: made) }
+            try? files.removeItem(at: holder)
+            throw error
+        }
+        var kept = false
+        for item in asideOld where (try? dispose(item.old)) == nil { kept = true }
+        if !kept { try? files.removeItem(at: holder) }
+    }
+
     /// Takes the downloaded-file mark off everything in `folder`.
     static func dropQuarantine(in folder: URL) {
         removexattr(folder.path, "com.apple.quarantine", XATTR_NOFOLLOW)

@@ -1,5 +1,24 @@
 # Fix log
 
+## 2026-12-09 A restore of several items that failed halfway
+
+Symptom: `BackupFolder.restore(_:into:items:)` with two items, the second unmovable, left the first restored and
+the second old: a mix of two save states.
+Cause: each item was swapped on its own, one after the other, with nothing to undo the earlier ones.
+Fix: `Staging.swap(_:beside:dispose:)` moves every old item aside, then every new one in, and puts everything back
+when any move fails; the old ones are disposed of only after all succeed.
+Rule: A change made of several moves is one change: move everything aside first, roll every step back on
+failure, and dispose of nothing until the last move succeeded.
+
+## 2026-12-09 A backup labelled "World 3" read back as "World"
+
+Symptom: `Backup.label` returned "World" for "… - World 3.zip".
+Cause: the same-second twin number was added after the label, so a label ending in a number and a twin couldn't be
+told apart.
+Fix: `BackupFolder.backUp` puts the twin number before " - " ("… 14.05.09 2 - World 3"); `label` returns the rest
+as it is.
+Rule: Never put a counter where free text can end the same way; put it in a part of the name you control.
+
 ## 2026-12-09 A link chain wrote outside the folder
 
 Symptom: a zip with `d/x -> ..` and `y -> d/x/../..` passed `Zip.unsafeEntry` and unpacked; `y` pointed at the
