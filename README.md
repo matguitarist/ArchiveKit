@@ -39,7 +39,7 @@ targets:
       - package: ArchiveKit
 ```
 
-ProcessKit comes with it.
+ProcessKit (0.2.3 or later) comes with it; an app that also names ProcessKit itself must allow 0.2.3.
 
 ## Unpack a zip
 
@@ -57,7 +57,8 @@ try await Zip.unpack(zip, into: library.appending(path: "Game 1.0"), dropsQuaran
 // Over a folder that's there: the old one goes to the Trash (or .delete, or .custom) once the new one is in place.
 try await Zip.unpack(zip, into: saves, replacing: true, replaced: .delete)
 
-// A mod from the internet: refuse anything over 256 MB or 4096 files before writing a byte.
+// A mod from the internet: refuse anything over 256 MB or 4096 files before writing a byte. maxBytes counts what
+// each entry really inflates to (one pass in memory before ditto), not only what the zip declares.
 try await Zip.unpack(mod, into: staging, maxBytes: 256 << 20, maxEntries: 4096)
 
 // Then: the folder inside when the zip held one folder.
@@ -69,6 +70,12 @@ Refused, with nothing written (`ArchiveError.unsafeEntry(name)`): absolute paths
 system does: `y -> d/x/../..` with `d/x -> ..` points out), and any entry inside a symbolic link (a link to a folder,
 then a file written through it). After unpacking, every link is resolved on disk (realpath) and compared with the
 folder again. A zip whose numbers don't add up (ZIP64 offsets near 2^64, sizes past 2^64 in all) throws `.damaged`.
+Before ditto runs, every local header is compared with the central directory (ditto may read either): the same name
+bytes, every reading of a name safe (raw bytes, Info-ZIP Unicode Path), no entry hidden outside the directory, no two
+entries sharing bytes; a zip that tells two stories is refused.
+
+Without `maxBytes`, ditto writes whatever an entry's data inflates to, even past the size the zip declares; pass
+`maxBytes` for zips from the internet.
 
 ditto doesn't check CRCs; call `try await Zip.test(zip)` first when a damaged download must be caught.
 
@@ -82,6 +89,10 @@ try await Zip.extract("Mod/data.win", from: zip, to: game.appending(path: "data.
 let info = try await AnyArchive.read("Mats_391030616/SaveGameInfo", from: sevenZip, limit: 1 << 20)
 ```
 
+An extracted file keeps the permissions the archive stores (an executable stays executable; never setuid). A file at
+the target is replaced; a folder there is refused with `.exists`, never deleted. A folder's name ("Mod/") is
+`.missingEntry`. `AnyArchive` reads one entry in one pass over the archive (a `.tar.gz` is decompressed once).
+
 Names with `[ ] * ?` are read exactly, not as patterns. Names from Windows zips without the UTF-8 flag are read as
 code page 437 ("caf\x82.txt" is "café.txt"); macOS's own zips write UTF-8 without the flag, so valid UTF-8 stays UTF-8.
 An Info-ZIP Unicode Path field (0x7075) whose CRC matches names the entry. A zip entry is read straight from the zip (stored or
@@ -94,6 +105,18 @@ import CryptoKit
 let md5 = try await Zip.hash("AM2R_11/data.win", from: zip, using: Insecure.MD5.self)       // lowercase hex
 let sha = try await AnyArchive.hash("Game/rom.bin", from: sevenZip, using: SHA256.self)     // via a temporary file
 try Zip.stream("MAME.xml", from: zip) { chunk in parser.feed(chunk) }                       // 1 MB at most per chunk
+```
+
+Many entries of one zip (hashing a romset, checking every file of a mod): open it once, so its directory is read once
+rather than once per call:
+
+```swift
+let set = try Zip.open(zip)                                       // Zip.Opened: the entries, read once
+for entry in set.entries where !entry.isDirectory {
+    let crc = entry.crc32
+    let sha = try set.hashSync(entry, using: SHA256.self)         // also read, stream, extract (and async twins)
+}
+if let rom = set.entry(named: "Game.sfc") { try await set.extract(rom, to: cache) }
 ```
 
 Several entries in one pass, each to its file; nothing is replaced until all are written (a solid 7z is
@@ -124,7 +147,8 @@ try Zip.testSync(zip)
 ## Stop
 
 Cancelling the task stops the tool and throws `CancellationError`, with nothing left behind. Code with a stop
-button and no task to cancel passes ProcessKit's flag; one flag can stop several calls, and ArchiveKit never sets it:
+button and no task to cancel passes ProcessKit's flag; one flag can stop several calls, and ArchiveKit never sets it.
+Nothing polls it: Swift work checks it between chunks, and a running tool is watched by ProcessKit itself:
 
 ```swift
 import ProcessKit
@@ -256,7 +280,8 @@ UniqueName.name(for: "My.Project", in: folder, isFolder: true)
 
 `ArchiveError`: `notAZip(size:)` (`size` 0: an empty file), `unreadable` (missing, a folder, or not allowed to read it),
 `damaged`, `unsafeEntry`, `tooLarge`, `missingEntry`, `exists`,
-`nothingToBackUp`, `notABackup`, `missingTool` (chdman), `notACHD`, `toolFailed` (the tool's last words). Each has a sentence to show in
+`nothingToBackUp`, `notABackup`, `missingTool` (chdman, or any tool that isn't there or can't start), `notACHD`,
+`toolFailed` (the tool's last words, inside a French sentence naming the tool when the app runs in French). Each has a sentence to show in
 `localizedDescription`, in French when the app runs in French (`Bundle.main.preferredLocalizations`, so the app's
 own language setting counts) and in English otherwise; `error.message(language: "fr")` picks one yourself. Cancelling
 throws `CancellationError`, with nothing left behind.

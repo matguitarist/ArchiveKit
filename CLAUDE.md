@@ -10,15 +10,20 @@ Shared rules for how every project is laid out and named:
 
 ## Layout
 
-- `Sources/ArchiveKit/` Foundation only, macOS only (ditto, unzip, tar through ProcessKit):
-  - `Zip.swift`: `isZip`, `entries`, `names`, `uncompressedSize`, `unsafeEntry`, `topLevelNames`, `unpack`,
+- `Sources/ArchiveKit/` Foundation only, macOS only (ditto, unzip, tar through ProcessKit 0.2.3 or later):
+  - `Zip.swift`: `isZip`, `open`, `entries`, `names`, `uncompressedSize`, `unsafeEntry`, `topLevelNames`, `unpack`,
     `contentFolder`, `read`, `stream`, `hash`, `extract` (one or several), `test`, `pack` (a folder, `files:`,
     `entries:`); each with a `Sync` twin and a `cancel` flag.
-  - `ZipStream.swift`: an entry's bytes straight from the zip (stored, deflated) with its CRC checked; unzip for
-    other methods.
-  - `Work.swift`: one sync body per call, run on a thread of its own for the async call; the cancel flag.
+  - `ZipOpened.swift`: `Zip.Opened`, a zip whose directory was read once: read, hash, stream, extract by `Entry`.
+    The calls by name go through it; work over many entries must too (never re-read the directory per entry).
+  - `ZipStream.swift`: an entry's bytes straight from the zip (stored, deflated) with its CRC checked, never past
+    its declared size; unzip for other methods, its output counted and stopped at that size.
+  - `Work.swift`: one sync body per call, run on a thread of its own for the async call; `Work.Stop` (the caller's
+    flag and the task's stop, no polling thread: tools start with ProcessKit's `Shell.start` so a task cancel stops
+    them through their handle); `Tool.run` (ProcessKit's errors turned into `ArchiveError`, output to a file capped).
   - `ZipDirectory.swift`: the central directory reader (ZIP64, symbolic links and their targets, CP437 and
-    Info-ZIP Unicode Path names). Every offset and size from the file is compared without adding (no overflow).
+    Info-ZIP Unicode Path names), and `checkedEntries`: the local headers compared with it before ditto runs. Every
+    offset and size from the file is compared without adding (no overflow).
   - `Safety.swift`: the Zip Slip rules, before and after unpacking.
   - `AnyArchive.swift`: 7z, RAR, tar (zstd, lz4, lzma too), cpio, xar, ISO, cab, LHA through bsdtar.
   - `CHD.swift`: MAME's CHD images: the v5 header read in Swift (bounded reads, never trusting an offset), and
@@ -33,6 +38,9 @@ Shared rules for how every project is laid out and named:
 ## Rules
 
 - Check every entry before writing anything; check the links again after unpacking. A refusal writes nothing.
+- A size or name the archive declares is a claim: limit the bytes that come out, and check that the copy a tool reads
+  (local headers) says what the checked copy (central directory) says.
+- A file written to a target replaces only a file; a folder there is refused, never disposed of.
 - Unpack, pack and restore beside the target, on the same disk, and move into place only when whole. On any error or
   cancel, remove the work folder.
 - What a swap replaces goes to the caller's `Disposal` only after the new one is in place; never delete what the
