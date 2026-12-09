@@ -26,7 +26,11 @@ public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
     case nothingToBackUp
     /// The backup doesn't hold what the app expects (its `accept` check said no, or the items aren't there).
     case notABackup
-    /// ditto, unzip, zip or tar failed; its last words.
+    /// A tool this needs isn't installed (`chdman`: `brew install rom-tools`).
+    case missingTool(String)
+    /// The file isn't a CHD this reads (version 5), or it holds something chdman can't turn back into files.
+    case notACHD
+    /// ditto, unzip, zip, tar or chdman failed; its last words.
     case toolFailed(String)
 
     public var errorDescription: String? { message(language: Self.appLanguage) }
@@ -47,6 +51,10 @@ public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
         case .exists(let url): "“\(url.lastPathComponent)” is already there."
         case .nothingToBackUp: "There's nothing to back up."
         case .notABackup: "This zip isn't a backup of these files."
+        case .missingTool(let name): name == "chdman"
+            ? "chdman isn't installed. Install it with Homebrew: brew install rom-tools"
+            : "\(name) isn't installed."
+        case .notACHD: "This file isn't a CHD disc or disk image that can be read."
         case .toolFailed(let message): message
         }
     }
@@ -63,6 +71,10 @@ public enum ArchiveError: Error, LocalizedError, Sendable, Equatable {
         case .exists(let url): "«\u{00A0}\(url.lastPathComponent)\u{00A0}» existe déjà."
         case .nothingToBackUp: "Il n’y a rien à sauvegarder."
         case .notABackup: "Ce zip n’est pas une sauvegarde de ces fichiers."
+        case .missingTool(let name): name == "chdman"
+            ? "chdman n’est pas installé. Installez-le avec Homebrew\u{00A0}: brew install rom-tools"
+            : "\(name) n’est pas installé."
+        case .notACHD: "Ce fichier n’est pas une image de disque CHD lisible."
         case .toolFailed(let message): message
         }
     }

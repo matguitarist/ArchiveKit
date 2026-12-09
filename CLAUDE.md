@@ -21,10 +21,14 @@ Shared rules for how every project is laid out and named:
     Info-ZIP Unicode Path names). Every offset and size from the file is compared without adding (no overflow).
   - `Safety.swift`: the Zip Slip rules, before and after unpacking.
   - `AnyArchive.swift`: 7z, RAR, tar (zstd, lz4, lzma too), cpio, xar, ISO, cab, LHA through bsdtar.
+  - `CHD.swift`: MAME's CHD images: the v5 header read in Swift (bounded reads, never trusting an offset), and
+    create, verify, extract through chdman (found with ProcessKit's `Shell.locate`). Systems, playlists and
+    gamelists stay in the apps (Attic).
   - `BackupFolder.swift`, `UniqueName.swift`, `Staging.swift` (hidden folders beside the target, the swap,
     `Disposal`), `ArchiveError.swift` (sentences in English and French).
 - `Tests/ArchiveKitTests/` Swift Testing. Zips are made in code (`ZipMaker` writes the malicious ones no tool
-  would), with ditto, zip and tar; no fixture files.
+  would), with ditto, zip, tar and hdiutil; no fixture files. CHD tests use a fake chdman script and headers made
+  in code; one live test runs the real chdman when it's installed.
 
 ## Rules
 

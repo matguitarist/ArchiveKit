@@ -189,6 +189,32 @@ is read under the archive's own spelling.
 CHD isn't an archive: it's one compressed disc or disk image (MAME, RetroArch, DuckStation). It goes through `CHD`
 below, not `AnyArchive`.
 
+## CHD disc images
+
+CHD is MAME's compressed disc and disk image (MAME, RetroArch, DuckStation, PCSX2, PPSSPP, Flycast). The header is
+read in Swift; making, checking and unpacking one goes through `chdman` (`brew install rom-tools`), found in the
+app's PATH, then `/opt/homebrew/bin` and `/usr/local/bin` (`ArchiveError.missingTool("chdman")` when it isn't there).
+
+```swift
+if let header = CHD.header(url) {           // nil when it isn't a CHD v5; a hostile header can't make it read far
+    header.kind                             // .cd, .gdrom, .dvd, .hardDisk, .other
+    header.tracks; header.logicalBytes; header.codecs; header.sha1; header.hunkBytes; header.hasParent
+}
+let chdman = CHD.findCHDMan()               // to show "Install rom-tools" before offering a conversion
+
+// .cue, .gdi, .toc a CD; .iso a DVD; anything else a hard disk. A PlayStation .iso is a CD: kind: .cd.
+try await CHD.create(from: cue, to: cue.deletingPathExtension().appendingPathExtension("chd"))
+try await CHD.create(from: pspISO, to: chd, hunkBytes: 2048)          // what PPSSPP reads fastest
+try await CHD.verify(chd)                                              // .toolFailed with chdman's words
+let files = try await CHD.extract(chd)      // Game.cue + Game.bin, Game.gdi + tracks, Game.iso or Game.img, beside it
+try CHD.extractSync(chd, to: work.appending(path: "Game.iso"), cancel: stop)
+```
+
+Each writes into a hidden folder beside the target and moves into place only when chdman is done (and, for
+`create`, when `chdman verify` passed); a failure or a cancel leaves nothing. The source is never removed: moving
+the .cue and .bin (or the CHD) to the Trash afterwards, and pointing playlists at the new file, is the app's choice.
+`.exists` when the target is there, unless `replacing: true`.
+
 ## Backups
 
 ```swift
@@ -230,7 +256,7 @@ UniqueName.name(for: "My.Project", in: folder, isFolder: true)
 
 `ArchiveError`: `notAZip(size:)` (`size` 0: an empty file), `unreadable` (missing, a folder, or not allowed to read it),
 `damaged`, `unsafeEntry`, `tooLarge`, `missingEntry`, `exists`,
-`nothingToBackUp`, `notABackup`, `toolFailed` (the tool's last words). Each has a sentence to show in
+`nothingToBackUp`, `notABackup`, `missingTool` (chdman), `notACHD`, `toolFailed` (the tool's last words). Each has a sentence to show in
 `localizedDescription`, in French when the app runs in French (`Bundle.main.preferredLocalizations`, so the app's
 own language setting counts) and in English otherwise; `error.message(language: "fr")` picks one yourself. Cancelling
 throws `CancellationError`, with nothing left behind.
