@@ -20,7 +20,7 @@ Shared rules for how every project is laid out and named:
   - `ZipDirectory.swift`: the central directory reader (ZIP64, symbolic links and their targets, CP437 and
     Info-ZIP Unicode Path names). Every offset and size from the file is compared without adding (no overflow).
   - `Safety.swift`: the Zip Slip rules, before and after unpacking.
-  - `AnyArchive.swift`: 7z, RAR, tar through bsdtar.
+  - `AnyArchive.swift`: 7z, RAR, tar (zstd, lz4, lzma too), cpio, xar, ISO, cab, LHA through bsdtar.
   - `BackupFolder.swift`, `UniqueName.swift`, `Staging.swift` (hidden folders beside the target, the swap,
     `Disposal`), `ArchiveError.swift` (sentences in English and French).
 - `Tests/ArchiveKitTests/` Swift Testing. Zips are made in code (`ZipMaker` writes the malicious ones no tool

@@ -2,13 +2,22 @@ import CryptoKit
 import Foundation
 import ProcessKit
 
-/// Any archive macOS's tar (bsdtar, libarchive) reads: 7z, RAR, tar, tar.gz, tar.bz2, xz, and zip too.
-/// No third-party tool. Names are checked before anything is written, and unpacking happens beside
+/// Any archive macOS's tar (bsdtar, libarchive) reads: 7z, RAR (RAR4 and RAR5, not encrypted), tar with gzip,
+/// bzip2, xz, zstd, lz4 or lzma, cpio, xar, ISO 9660 disc images, cab, LHA, and zip too. No third-party tool. Names are checked before anything is written, and unpacking happens beside
 /// the target, moved into place when whole, then checked again for links pointing out.
 /// Every call has a `Sync` twin for code that isn't async, and takes a `cancel` flag.
 public enum AnyArchive {
-    /// The extensions worth trying: zip goes through `Zip` for its macOS metadata.
-    public static let extensions: Set<String> = ["7z", "rar", "tar", "tgz", "gz", "bz2", "tbz", "tbz2", "xz", "txz", "zip"]
+    /// The extensions worth trying: zip goes through `Zip` for its macOS metadata. A double extension is
+    /// matched by its last part ("game.tar.zst" by "zst"); `isArchive` does that for a URL.
+    public static let extensions: Set<String> = [
+        "7z", "rar", "tar", "tgz", "gz", "bz2", "tbz", "tbz2", "xz", "txz", "zip",
+        "zst", "tzst", "lz4", "lzma", "tlz", "cpio", "xar", "iso", "cab", "lha", "lzh",
+    ]
+
+    /// Whether the file's extension is one of `extensions`, in any case ("Game.TAR.ZST").
+    public static func isArchive(_ url: URL) -> Bool {
+        extensions.contains(url.pathExtension.lowercased())
+    }
 
     // MARK: Listing
 
@@ -40,8 +49,15 @@ public enum AnyArchive {
         try read(entry, archive, limit, cancel ?? Shell.CancelFlag())
     }
 
-    private static func read(_ entry: String, _ archive: URL, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
-        guard try names(archive, stop).contains(entry) else { throw ArchiveError.missingEntry(entry) }
+    /// The entry as the archive spells it: "é" can be one character or two (an ISO made on a Mac), and tar
+    /// matches bytes, so the name given is swapped for the archive's own when they're the same text.
+    private static func stored(_ entry: String, in names: [String]) throws -> String {
+        guard let found = names.first(where: { $0 == entry }) else { throw ArchiveError.missingEntry(entry) }
+        return found
+    }
+
+    private static func read(_ name: String, _ archive: URL, _ limit: Int, _ stop: Shell.CancelFlag) throws -> Data {
+        let entry = try stored(name, in: names(archive, stop))
         let output = try Tool.run("/usr/bin/tar", ["-xOf", archive.path, "--", tarPattern(entry)],
                                   Shell.Options(outputLimit: limit), stop: stop)
         if output.truncated { throw ArchiveError.tooLarge }
@@ -55,8 +71,8 @@ public enum AnyArchive {
         try stream(entry, archive, cancel ?? Shell.CancelFlag(), chunk)
     }
 
-    private static func stream(_ entry: String, _ archive: URL, _ stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
-        guard try names(archive, stop).contains(entry) else { throw ArchiveError.missingEntry(entry) }
+    private static func stream(_ name: String, _ archive: URL, _ stop: Shell.CancelFlag, _ chunk: (Data) throws -> Void) throws {
+        let entry = try stored(name, in: names(archive, stop))
         let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
         let output = try Tool.run("/usr/bin/tar", ["-xOf", archive.path, "--", tarPattern(entry)],
@@ -91,8 +107,8 @@ public enum AnyArchive {
         try extract(entry, archive, file, cancel ?? Shell.CancelFlag())
     }
 
-    private static func extract(_ entry: String, _ archive: URL, _ file: URL, _ stop: Shell.CancelFlag) throws {
-        guard try names(archive, stop).contains(entry) else { throw ArchiveError.missingEntry(entry) }
+    private static func extract(_ name: String, _ archive: URL, _ file: URL, _ stop: Shell.CancelFlag) throws {
+        let entry = try stored(name, in: names(archive, stop))
         let partial = try Staging.file(beside: file, purpose: "partial")
         do {
             let output = try Tool.run("/usr/bin/tar", ["-xOf", archive.path, "--", tarPattern(entry)],

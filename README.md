@@ -8,7 +8,9 @@ to the newest few, SMLauncher Plus's reads of one ROM out of a zip or a 7z.
 - **Zip**: entries read from the zip's own directory (ZIP64 too, symbolic links and their targets), the Zip Slip
   check, unpacking into a hidden folder beside the target and moving it into place, packing with ditto (macOS
   metadata kept, or a plain zip), reading or extracting one entry, a CRC test.
-- **AnyArchive**: 7z, RAR, tar and the rest through macOS's own tar, with the same checks.
+- **AnyArchive**: 7z, RAR, tar (gzip, bzip2, xz, zstd, lz4, lzma), cpio, xar, ISO, cab, LHA through macOS's own
+  tar, with the same checks.
+- **CHD**: MAME's compressed disc and disk images: the header read in Swift, create, verify and extract through chdman.
 - **BackupFolder**: a folder of dated zips: back up, list, restore, prune, delete.
 - **UniqueName**: "name", then "name 2", "name 3".
 
@@ -167,7 +169,25 @@ try await Zip.pack(sources, to: target, replacing: true, replaced: .trash(report
 ```swift
 let names = try await AnyArchive.names(rar)
 try await AnyArchive.unpack(sevenZip, into: work)
+if AnyArchive.isArchive(url) { … }       // "Game.tar.zst" matches by its last extension, in any case
 ```
+
+macOS's tar (bsdtar 3.5, libarchive 3.7) reads, with no tool to install:
+
+| Format | Extensions | Notes |
+| --- | --- | --- |
+| 7z | `7z` | LZMA, LZMA2, PPMd, BZip2, Deflate; not encrypted ones |
+| RAR | `rar` | RAR4 and RAR5 (most methods, solid archives); not encrypted ones, nor multi-volume sets reliably |
+| tar | `tar`, `tgz`, `gz`, `tbz`, `tbz2`, `bz2`, `txz`, `xz`, `tzst`, `zst`, `lz4`, `tlz`, `lzma` | `.tar.zst` and the others match by their last part |
+| cpio, xar | `cpio`, `xar` | |
+| ISO 9660 | `iso` | Joliet and Rock Ridge names; a disc image's files, not its audio tracks |
+| cab, LHA | `cab`, `lha`, `lzh` | read only |
+
+A name given with its accents spelled another way (one "é" or "e" and an accent, as an ISO made on a Mac stores it)
+is read under the archive's own spelling.
+
+CHD isn't an archive: it's one compressed disc or disk image (MAME, RetroArch, DuckStation). It goes through `CHD`
+below, not `AnyArchive`.
 
 ## Backups
 

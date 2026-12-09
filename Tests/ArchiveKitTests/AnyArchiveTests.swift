@@ -27,6 +27,61 @@ import Testing
         #expect(!contents(root).contains { $0.hasPrefix(".") })
     }
 
+    /// Every format macOS can make itself, made here, then listed, read, extracted and unpacked through bsdtar.
+    @Test(arguments: ["tar.zst", "tar.lz4", "tar.lzma", "cpio", "xar", "iso"])
+    func readsTheFormatsMacOSMakes(_ format: String) async throws {
+        let root = try temporaryFolder()
+        defer {
+            _ = try? Shell.runSync("/bin/chmod", ["-R", "u+w", root.path])
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = root.appending(path: "src")
+        try writeText("pak", to: source.appending(path: "Mod/data [v2].pak"))
+        try writeText("readme", to: source.appending(path: "Mod/docs/readme.txt"))
+        let archive = root.appending(path: "mod.\(format)")
+        #expect(AnyArchive.isArchive(archive))
+        let make: (String, [String]) = switch format {
+        case "tar.zst": ("/usr/bin/tar", ["--zstd", "-cf", archive.path, "Mod"])
+        case "tar.lz4": ("/usr/bin/tar", ["--lz4", "-cf", archive.path, "Mod"])
+        case "tar.lzma": ("/usr/bin/tar", ["--lzma", "-cf", archive.path, "Mod"])
+        case "cpio": ("/usr/bin/tar", ["--format", "cpio", "-cf", archive.path, "Mod"])
+        case "xar": ("/usr/bin/tar", ["--format", "xar", "-cf", archive.path, "Mod"])
+        default: ("/usr/bin/hdiutil", ["makehybrid", "-quiet", "-iso", "-joliet", "-o", archive.path, source.path])
+        }
+        try await Shell.run(make.0, make.1, in: source).check()
+
+        let names = try await AnyArchive.names(archive)
+        let pak = try #require(names.first { $0.hasSuffix("Mod/data [v2].pak") }, "\(names)")
+        let readme = try #require(names.first { $0.hasSuffix("Mod/docs/readme.txt") }, "\(names)")
+        #expect(Zip.unsafeEntry(names) == nil)
+        #expect(try await AnyArchive.read(pak, from: archive, limit: 10) == Data("pak".utf8))
+        let file = root.appending(path: "one/readme.txt")
+        try await AnyArchive.extract(readme, from: archive, to: file)
+        #expect(readText(file) == "readme")
+        let out = try await AnyArchive.unpack(archive, into: root.appending(path: "out"))
+        #expect(readText(out.appending(path: "Mod/data [v2].pak")) == "pak")
+        #expect(readText(out.appending(path: "Mod/docs/readme.txt")) == "readme")
+    }
+
+    @Test func readsAnAccentedNameHowEverItIsSpelled() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "src")
+        try writeText("café", to: source.appending(path: "Mod/caf\u{E9}.txt"))
+        let archive = root.appending(path: "mod.iso")
+        try await Shell.run("/usr/bin/hdiutil", ["makehybrid", "-quiet", "-iso", "-joliet", "-o", archive.path, source.path]).check()
+        for spelling in ["Mod/caf\u{E9}.txt", "Mod/cafe\u{301}.txt"] {
+            #expect(try await AnyArchive.read(spelling, from: archive, limit: 10) == Data("café".utf8))
+        }
+    }
+
+    @Test func extensionsIncludeTheNewFormats() {
+        for name in ["a.tar.zst", "a.TZST", "a.tar.lz4", "a.tar.lzma", "a.tlz", "a.cpio", "a.xar", "a.iso", "a.cab", "a.lha", "a.lzh", "a.7z", "a.rar"] {
+            #expect(AnyArchive.isArchive(URL(fileURLWithPath: "/x/\(name)")), "\(name)")
+        }
+        #expect(!AnyArchive.isArchive(URL(fileURLWithPath: "/x/a.chd")))
+    }
+
     @Test func refusesDotDotNames() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
