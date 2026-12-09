@@ -1,5 +1,16 @@
 # Fix log
 
+## 2026-12-09 A game's executable came out of the zip not executable
+
+Symptom: `Zip.extract("Game/run.sh", …)` and `AnyArchive.extract("Game/run.sh", …)` wrote `-rw-r--r--` for a file
+stored as `-rwxr-xr-x`; launching it failed with "permission denied".
+Cause: both wrote the entry's bytes to a new file (streamed, or tar -O to stdout), which gets the default mode; the
+mode stored in the archive was never read.
+Fix: `Zip.Entry.permissions` reads the Unix mode from the external attributes; `Zip.Opened.extract` sets it (the
+rwx bits only, owner read and write always). `AnyArchive.extract` of one entry goes through tar -x into a folder
+beside the target, as several entries do, so tar sets it.
+Rule: Writing a file's bytes is not extracting it: carry its permissions over too, minus setuid, setgid and sticky.
+
 ## 2026-12-09 Extracting a file onto a folder deleted the folder
 
 Symptom: `Zip.extract("data.win", from: zip, to: Saves)` with `Saves` an existing folder returned without error;

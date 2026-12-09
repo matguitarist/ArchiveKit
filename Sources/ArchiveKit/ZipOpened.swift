@@ -69,7 +69,7 @@ extension Zip {
         }
 
         /// Writes one entry to `file` (a file there is replaced; a folder there is refused with
-        /// `.exists`, never deleted), streaming.
+        /// `.exists`, never deleted), streaming, with its permissions: an executable stays executable.
         public func extract(_ entry: Entry, to file: URL, cancel: Shell.CancelFlag? = nil) async throws {
             try await Work.run(cancel) { stop in try extract([(entry, file)], stop) }
         }
@@ -107,6 +107,10 @@ extension Zip {
                     let partial = try Staging.file(beside: item.file, purpose: "partial")
                     partials.append((partial, item.file))
                     try Zip.write(to: partial) { sink in try Zip.stream(item.entry, in: url, stop: stop, sink) }
+                    if let permissions = item.entry.permissions {
+                        // The read, write and execute bits only (no setuid), and the owner can always read and write.
+                        try FileManager.default.setAttributes([.posixPermissions: permissions & 0o777 | 0o600], ofItemAtPath: partial.path)
+                    }
                 }
                 try Work.check(stop)
                 for item in partials { try Staging.swap(item.partial, into: item.file, dispose: Disposal.delete.callAsFunction) }

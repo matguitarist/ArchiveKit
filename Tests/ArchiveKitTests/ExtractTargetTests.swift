@@ -32,4 +32,36 @@ import Testing
         }
         #expect(!contents(root).contains { $0.split(separator: "/").contains { $0.hasPrefix(".") } })
     }
+
+    /// A game's executable comes out executable, from a zip and from a tarball; setuid never does.
+    @Test func extractedFilesKeepTheirExecutableBit() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeText("#!/bin/sh\n", to: root.appending(path: "src/Game/run.sh"))
+        try writeText("data", to: root.appending(path: "src/Game/data.win"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appending(path: "src/Game/run.sh").path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: root.appending(path: "src/Game/data.win").path)
+        let zip = root.appending(path: "g.zip")
+        try await infoZip(["Game"], in: root.appending(path: "src"), to: zip)
+        let tarball = root.appending(path: "g.tar.gz")
+        try await Shell.run("/usr/bin/tar", ["-czf", tarball.path, "Game"], in: root.appending(path: "src")).check()
+        func mode(_ url: URL) throws -> Int {
+            try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
+        }
+
+        #expect(try Zip.entries(zip).first { $0.name == "Game/run.sh" }?.permissions == 0o755)
+        try Zip.extractSync("Game/run.sh", from: zip, to: root.appending(path: "a/run.sh"))
+        try Zip.extractSync(["Game/run.sh": root.appending(path: "b/run.sh"), "Game/data.win": root.appending(path: "b/data.win")], from: zip)
+        try AnyArchive.extractSync("Game/run.sh", from: tarball, to: root.appending(path: "c/run.sh"))
+        for folder in ["a", "b", "c"] { #expect(try mode(root.appending(path: "\(folder)/run.sh")) & 0o111 == 0o111, "\(folder)") }
+        #expect(try mode(root.appending(path: "b/data.win")) & 0o111 == 0)
+
+        // A zip that asks for setuid and no access for its owner: executable, the owner can read and write, no setuid.
+        var maker = ZipMaker()
+        maker.items.append(ZipMaker.Item(name: "tool", data: Data("x".utf8), mode: 0o104_011))
+        let odd = root.appending(path: "odd.zip")
+        try maker.write(to: odd)
+        try Zip.extractSync("tool", from: odd, to: root.appending(path: "d/tool"))
+        #expect(try mode(root.appending(path: "d/tool")) == 0o611)
+    }
 }

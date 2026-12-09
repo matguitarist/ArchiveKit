@@ -115,7 +115,8 @@ public enum AnyArchive {
         return Zip.hex(hasher.finalize())
     }
 
-    /// Writes one entry to `file` (a file there is replaced; a folder there is refused with `.exists`), streaming.
+    /// Writes one entry to `file` with its permissions (an executable stays executable). A file there is replaced;
+    /// a folder there is refused with `.exists`.
     public static func extract(_ entry: String, from archive: URL, to file: URL, cancel: Shell.CancelFlag? = nil) async throws {
         try await Work.run(cancel) { stop in try extract(entry, archive, file, stop) }
     }
@@ -125,17 +126,9 @@ public enum AnyArchive {
         try extract(entry, archive, file, Work.Stop(cancel))
     }
 
+    /// Unpacked by tar into a hidden folder beside `file`, so it keeps its permissions (an executable stays one).
     private static func extract(_ name: String, _ archive: URL, _ file: URL, _ stop: Work.Stop) throws {
-        try Staging.refuseFolders([file])
-        let partial = try Staging.file(beside: file, purpose: "partial")
-        do {
-            _ = try extractOne(name, archive, Shell.Options(stdout: .file(partial)), stop)
-            try Work.check(stop)
-            try Staging.swap(partial, into: file, dispose: Disposal.delete.callAsFunction)
-        } catch {
-            try? FileManager.default.removeItem(at: partial)
-            throw error
-        }
+        try extract([name: file], archive, stop)
     }
 
     /// Writes several entries, each to its file (`["AM2R_11/data.win": …, "AM2R_11/AM2R.exe": …]`), in one

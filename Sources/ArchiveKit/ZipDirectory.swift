@@ -19,6 +19,11 @@ extension Zip {
         /// Where its local header starts, and its general-purpose flags (bit 0: encrypted).
         var offset: UInt64 = 0
         var flags: UInt16 = 0
+        /// The Unix mode bits (0o755) from the external attributes, when a Unix or macOS tool made the zip.
+        var mode: UInt32? = nil
+        /// The permission bits the zip gives the file (0o755 for an executable), when a Unix or macOS tool made
+        /// it; nil for a zip from Windows, which keeps none.
+        public var permissions: Int? { mode.map { Int($0 & 0o7777) } }
         /// Made by macOS for a resource fork or Finder info (__MACOSX/, ._name).
         public var isMacMetadata: Bool {
             name.hasPrefix("__MACOSX/") || name.split(separator: "/").last?.hasPrefix("._") == true
@@ -104,12 +109,14 @@ extension Zip {
             // A local header must start inside the file: past it, every later sum would be past 2^64 or nowhere.
             guard local < UInt64(data.count) else { throw .damaged("entry past the end") }
             // Unix (3) and macOS (19) keep the file type in the top half of the external attributes.
-            let mode = (madeBy == 3 || madeBy == 19) ? (external >> 16) & 0o170000 : 0
+            let unixMode: UInt32? = (madeBy == 3 || madeBy == 19) && external >> 16 != 0 ? external >> 16 : nil
+            let mode = (unixMode ?? 0) & 0o170000
             let isSymlink = mode == 0o120000
             let isDirectory = name.hasSuffix("/") || name.hasSuffix("\\") || mode == 0o040000
             let target = isSymlink ? linkTarget(in: data, localHeader: local, method: method, compressedSize: compressed, size: size) : nil
             entries.append(Entry(name: name, size: size, compressedSize: compressed, method: method, crc32: crc,
-                                 isDirectory: isDirectory, isSymlink: isSymlink, linkTarget: target, offset: local, flags: flags))
+                                 isDirectory: isDirectory, isSymlink: isSymlink, linkTarget: target, offset: local, flags: flags,
+                                 mode: unixMode))
             at = extraEnd + commentLength
         }
         return entries
