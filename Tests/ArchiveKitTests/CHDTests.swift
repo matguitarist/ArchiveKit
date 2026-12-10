@@ -96,13 +96,13 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
 @Suite struct CHDToolTests {
     /// Stands in for chdman: "create* -i in -o out" writes out, "verify -i x" passes, "extract* -i chd -o out
     /// [-ob bin]" writes into the folder it runs in; an input or output whose name says "bad" fails (after
-    /// writing half), "unverifiable" fails verify, "slow" sleeps.
+    /// writing half), "unverifiable" fails verify, "slow" sleeps 30 s, then writes "slept" to calls.
     func fakeCHDMan(in root: URL) throws -> URL {
         let script = root.appending(path: "bin/chdman")
         try writeText("""
         #!/bin/sh
         echo "$@" >> "$(dirname "$0")/calls"
-        case "$3$5" in *slow*) sleep 5;; esac
+        case "$3$5" in *slow*) sleep 30; echo slept >> "$(dirname "$0")/calls";; esac
         case "$1" in
           create*) case "$3$5" in *bad*) echo half > "$5"; echo "Error: bad input" >&2; exit 1;; esac; echo chd > "$5";;
           verify) case "$3" in *unverifiable*) echo "Error: hunk 3 is wrong" >&2; exit 1;; esac; exit 0;;
@@ -120,6 +120,14 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
     }
 
     func calls(_ root: URL) -> String { readText(root.appending(path: "bin/calls")) ?? "" }
+
+    /// Waits until the fake chdman runs its slow create, so a stop lands while it sleeps, however busy the
+    /// machine is.
+    func waitForSlowStart(_ root: URL) async throws {
+        let clock = ContinuousClock(), start = clock.now
+        while !calls(root).contains("slow"), clock.now - start < .seconds(25) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(calls(root).contains("slow"), "the fake chdman never started")
+    }
 
     @Test func findsCHDManInThePATHFirst() throws {
         let root = try temporaryFolder()
@@ -256,12 +264,15 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
         let iso = root.appending(path: "slow.iso")
         try writeText("iso", to: iso)
         let stop = Shell.CancelFlag()
-        let started = Date()
-        Task { try? await Task.sleep(for: .milliseconds(300)); stop.cancel() }
-        await #expect(throws: CancellationError.self) {
-            try await CHD.create(from: iso, to: root.appending(path: "slow.chd"), chdman: chdman, cancel: stop)
-        }
-        #expect(Date().timeIntervalSince(started) < 4)
+        let work = Task { try await CHD.create(from: iso, to: root.appending(path: "slow.chd"), chdman: chdman, cancel: stop) }
+        try await waitForSlowStart(root)
+        // Timed from the stop, not from the start: on a busy CI runner the test itself can wait seconds for a
+        // thread. The fake sleeps 30 s, so ending well before that means the stop ended it.
+        let stopped = ContinuousClock.now
+        stop.cancel()
+        await #expect(throws: CancellationError.self) { try await work.value }
+        #expect(ContinuousClock.now - stopped < .seconds(10))
+        #expect(!calls(root).contains("slept"), "chdman was stopped, not left to finish")
         #expect(contents(root).filter { !$0.hasPrefix("bin") } == ["slow.iso"])
     }
 
@@ -274,12 +285,13 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
         let iso = root.appending(path: "slow.iso")
         try writeText("iso", to: iso)
         let flag = Shell.CancelFlag()
-        let started = Date()
         let task = Task { try await CHD.create(from: iso, to: root.appending(path: "slow.chd"), chdman: chdman, cancel: flag) }
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitForSlowStart(root)
+        let stopped = ContinuousClock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(Date().timeIntervalSince(started) < 4)
+        #expect(ContinuousClock.now - stopped < .seconds(10))
+        #expect(!calls(root).contains("slept"), "chdman was stopped, not left to finish")
         #expect(!flag.isCancelled)
         #expect(contents(root).filter { !$0.hasPrefix("bin") } == ["slow.iso"])
     }
