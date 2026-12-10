@@ -76,6 +76,20 @@ import Testing
         }
     }
 
+    /// tar says which file it wrote on stderr; a limit smaller than that line (ProcessKit 0.3.0 bounds stderr by
+    /// outputLimit too) must still read the entry, not answer .missingEntry.
+    @Test func aLimitShorterThanTheNameStillReadsTheEntry() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "Mod/A rather long folder name/data [v2].pak"
+        try writeText("pak", to: root.appending(path: "src/" + name))
+        let archive = root.appending(path: "mod.tar.gz")
+        try await Shell.run("/usr/bin/tar", ["-czf", archive.path, "Mod"], in: root.appending(path: "src")).check()
+        #expect(try await AnyArchive.read(name, from: archive, limit: 3) == Data("pak".utf8))
+        #expect(try AnyArchive.readSync("Mod/A rather long folder name/data [v2].pak", from: archive, limit: 4) == Data("pak".utf8))
+        await #expect(throws: ArchiveError.tooLarge) { try await AnyArchive.read(name, from: archive, limit: 2) }
+    }
+
     /// Reading one entry runs tar once (no listing first); these pin what it answers for every kind of name.
     @Test func oneEntryByAnyNameAnswersTheSameInOnePass() async throws {
         let root = try temporaryFolder()

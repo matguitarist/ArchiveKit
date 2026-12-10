@@ -62,8 +62,15 @@ public enum AnyArchive {
     /// One entry's bytes to stdout (`options` says where), in one pass over the archive: a .tar.gz is
     /// decompressed once. -n keeps a folder's name from pulling in its files, -v has tar say what it wrote.
     /// Only when tar finds nothing is the archive listed, for the archive's own spelling of the name.
+    /// tar's -v lines go to a file of their own, read back whole: ProcessKit bounds a captured stderr by
+    /// `outputLimit` (keeping its end), which would cut "x name" off a read whose limit is shorter than the line.
     private static func extractOne(_ name: String, _ archive: URL, _ options: Shell.Options, _ stop: Work.Stop) throws -> Shell.Output {
         guard !name.hasSuffix("/") else { throw ArchiveError.missingEntry(name) }
+        let said = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: said) }
+        var options = options
+        options.stderr = .file(said)
+        options.readsBackStderr = true
         var spelling = name
         while true {
             let output = try Tool.run("/usr/bin/tar", ["-xvnOf", archive.path, "--", tarPattern(spelling)], options, stop: stop)

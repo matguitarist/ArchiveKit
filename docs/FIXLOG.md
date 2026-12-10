@@ -1,5 +1,18 @@
 # Fix log
 
+## 2026-12-09 Reading an entry with a small limit said it wasn't there
+
+Symptom: with ProcessKit 0.3.0, `AnyArchive.read("Mod/data [v2].pak", from:, limit: 10)` threw
+`.missingEntry("Mod/data [v2].pak")` for a file that is in the archive (tar, cpio, xar, ISO, accented names too). The
+same tests passed in the kit's own folder, whose `.swiftpm` mirror and ignored Package.resolved still pinned
+ProcessKit 0.2.3; a fresh clone resolved 0.3.0.
+Cause: `extractOne` learns that a file came out from tar's -v line "x name" on stderr. ProcessKit 0.3.0 bounds a
+captured stderr by `outputLimit` too, keeping its end, so a limit shorter than that line left "v2].pak" and no "x ".
+Fix: `AnyArchive.extractOne` sends tar's stderr to a temporary file with `readsBackStderr`, so the -v lines are read
+whole whatever the limit. Test: `aLimitShorterThanTheNameStillReadsTheEntry`.
+Rule: Don't read a tool's answer from a stream whose bound is set for another one: give it its own destination. And
+test a kit against what a fresh clone resolves (`swift package update`), not only a pinned or mirrored dependency.
+
 ## 2026-12-09 A French app showed a tool's English error
 
 Symptom: in French, a failed unpack showed "ditto: Couldn't read PKZip signature" alone; a missing tool showed
