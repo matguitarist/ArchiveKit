@@ -1,5 +1,25 @@
 # Fix log
 
+## 2026-12-21 Encrypted zip hung unzip on /dev/tty
+
+Symptom: `Zip.readSync` and `Zip.testSync` on an encrypted zip hung indefinitely with `unzip` stopped by `SIGTTIN`
+when run from a terminal session.
+Cause: `/usr/bin/unzip` without `-P ""` opens `/dev/tty` to prompt for a password when an entry's encrypted flag is set.
+Fix: Pass `"-P", ""` to `/usr/bin/unzip` in `Zip.streamWithUnzip` and `Zip.test`, so encrypted zips fail immediately
+instead of prompting.
+Rule: Never invoke an interactive CLI tool without disabling its password/TTY prompt.
+
+## 2026-12-21 Symlink directory check and pack(files:) were case-sensitive on APFS
+
+Symptom: A zip with symlink `dir -> sub` and entry `DIR/payload.txt` passed `Safety.firstUnsafe`; `Zip.pack(files:)`
+with `a/Report.log` and `b/report.log` failed with `fileWriteFileExists` while staging on APFS.
+Cause: `Safety.firstUnsafe` checked prefix links against a case-sensitive `Set` while `targets` already used
+`Safety.key`; `Zip.topLevel` deduplicated file names with a case-sensitive dictionary key.
+Fix: `Safety.firstUnsafe` checks `targets[key(path[0..<length])]`; `Zip.topLevel` tracks taken names with `Safety.key`.
+Tests: `anEntryThroughASymlinkUnderDifferentCaseIsRefused`, `filesFromSeveralFoldersSideBySide`.
+Rule: Any path deduplication or prefix lookup on macOS must compare with `Safety.key` (case- and composition-folded),
+matching APFS.
+
 ## 2026-12-09 Reading an entry with a small limit said it wasn't there
 
 Symptom: with ProcessKit 0.3.0, `AnyArchive.read("Mod/data [v2].pak", from:, limit: 10)` threw

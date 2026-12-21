@@ -104,7 +104,7 @@ public struct BackupFolder: Sendable {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey, .fileSizeKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
         return files.filter { $0.pathExtension.lowercased() == "zip" }
-            .compactMap { try? backup(at: $0) }
+            .compactMap { try? backup(at: $0, fresh: false) }
             .sorted(by: Self.newerFirst)
     }
 
@@ -118,8 +118,12 @@ public struct BackupFolder: Sendable {
 
     /// The backup a zip in this folder is.
     public func backup(at url: URL) throws -> Backup {
+        try backup(at: url, fresh: true)
+    }
+
+    private func backup(at url: URL, fresh: Bool) throws -> Backup {
         var url = url
-        url.removeAllCachedResourceValues()
+        if fresh { url.removeAllCachedResourceValues() }
         let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey, .fileSizeKey])
         let modified = values.contentModificationDate ?? .distantPast
         let date = dating == .created ? (values.creationDate ?? modified) : modified

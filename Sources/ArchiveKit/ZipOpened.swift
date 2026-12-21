@@ -113,7 +113,9 @@ extension Zip {
                     }
                 }
                 try Work.check(stop)
-                for item in partials { try Staging.swap(item.partial, into: item.file, dispose: Disposal.delete.callAsFunction) }
+                if let first = partials.first {
+                    try Staging.swap(partials.map { ($0.partial, $0.file) }, beside: first.file, dispose: Disposal.delete.callAsFunction)
+                }
             } catch {
                 for item in partials { try? FileManager.default.removeItem(at: item.partial) }
                 throw error

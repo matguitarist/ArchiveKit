@@ -95,9 +95,10 @@ extension Zip {
     private static func streamWithUnzip(_ entry: Entry, in zip: URL, stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
+        // -P "" keeps unzip from opening /dev/tty to prompt for a password on an encrypted entry.
         // unzip writes what the data holds: stopped past the entry's declared size.
         do {
-            try Tool.run("/usr/bin/unzip", ["-p", zip.path, unzipPattern(entry.name)], to: temporary, limit: entry.size, stop: stop)
+            try Tool.run("/usr/bin/unzip", ["-P", "", "-p", zip.path, unzipPattern(entry.name)], to: temporary, limit: entry.size, stop: stop)
         } catch ArchiveError.tooLarge {
             throw ArchiveError.damaged("\(entry.name) is longer than its size")
         }

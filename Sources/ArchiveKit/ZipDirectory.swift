@@ -72,6 +72,8 @@ extension Zip {
         guard directoryOffset <= UInt64(data.count), directorySize <= UInt64(data.count) - directoryOffset else {
             throw .damaged("directory past the end")
         }
+        // Every central directory record is at least 46 bytes: refuse a crafted count before allocating.
+        guard count <= directorySize / 46 else { throw .damaged("more entries than directory") }
 
         var entries: [Entry] = []
         entries.reserveCapacity(Int(min(count, 1_000_000)))
@@ -108,7 +110,7 @@ extension Zip {
                 // CRC that doesn't match means a tool renamed the entry without updating it: the field is stale.
                 if id == 0x7075, length >= 5, x + 4 + length <= extraEnd, data[data.startIndex + x + 4] == 1 {
                     var crc = CRC32()
-                    crc.update(Data(nameBytes))
+                    crc.update(nameBytes)
                     if data.le32(x + 5) == crc.value {
                         let start = data.startIndex + x + 9
                         name = String(decoding: data[start..<(data.startIndex + x + 4 + length)], as: UTF8.self)
@@ -132,13 +134,30 @@ extension Zip {
         return (entries, directoryOffset)
     }
 
+    /// Maps `url` after verifying it starts like a zip, throwing `.unreadable` or `.notAZip` otherwise.
+    static func mappedZip(_ url: URL) throws(ArchiveError) -> Data {
+        guard isZip(url) else {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { throw .unreadable(url) }
+            defer { try? handle.close() }
+            do { _ = try handle.read(upToCount: 1) } catch { throw .unreadable(url) }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            throw .notAZip(size: Int64(size))
+        }
+        return try mapped(url)
+    }
+
     /// The directory's entries, checked against what a tool that reads the local headers would see (ditto
     /// may): every local header must carry the same name bytes as its directory record, every name must be
     /// safe however it's read (raw bytes, Info-ZIP Unicode Path), no local header may hide between or before
     /// the listed ones, and no two entries may share bytes. `.unsafeEntry` or `.damaged` otherwise.
     static func checkedEntries(_ url: URL) throws(ArchiveError) -> [Entry] {
-        let data = try mapped(url)
+        let data = try mappedZip(url)
         let (entries, directoryOffset) = try readDirectory(data)
+        try verifyLocalHeaders(entries, directoryOffset: directoryOffset, in: data)
+        return entries
+    }
+
+    static func verifyLocalHeaders(_ entries: [Entry], directoryOffset: UInt64, in data: Data) throws(ArchiveError) {
         let size = UInt64(data.count)
         let hidden = ArchiveError.damaged("an entry the directory doesn't list")
         var end: UInt64 = 0
@@ -166,18 +185,16 @@ extension Zip {
         }
         guard directoryOffset >= end else { throw .damaged("entries overlap") }
         if containsLocalHeader(data, from: end, to: directoryOffset) { throw hidden }
-        return entries
     }
+
+    private static let localHeaderSignature = Data([0x50, 0x4B, 0x03, 0x04])
 
     /// Whether PK\3\4 starts anywhere in [from, to): a data descriptor may sit there, never another entry.
     private static func containsLocalHeader(_ data: Data, from: UInt64, to: UInt64) -> Bool {
         guard to > from, to - from >= 4, to <= UInt64(data.count) else { return false }
-        var at = Int(from)
-        while at + 4 <= Int(to) {
-            if data.le32(at) == 0x0403_4b50 { return true }
-            at += 1
-        }
-        return false
+        let start = data.startIndex + Int(from)
+        let end = data.startIndex + Int(to)
+        return data.range(of: localHeaderSignature, in: start..<end) != nil
     }
 
     /// The name an Info-ZIP Unicode Path extra field gives, when it's there and its CRC matches `raw`.
@@ -188,7 +205,7 @@ extension Zip {
             let id = data.le16(x), size = Int(data.le16(x + 2))
             if id == 0x7075, size >= 5, x + 4 + size <= end, data[data.startIndex + x + 4] == 1 {
                 var crc = CRC32()
-                crc.update(Data(raw))
+                crc.update(raw)
                 if data.le32(x + 5) == crc.value {
                     return String(decoding: data[(data.startIndex + x + 9)..<(data.startIndex + x + 4 + size)], as: UTF8.self)
                 }

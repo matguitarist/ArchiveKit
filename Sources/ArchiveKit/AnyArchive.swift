@@ -176,10 +176,8 @@ public enum AnyArchive {
             guard values?.isRegularFile == true else { throw ArchiveError.missingEntry(item.key) }
         }
         try Work.check(stop)
-        for (spelling, item) in zip(spellings, sorted) {
-            try FileManager.default.createDirectory(at: item.value.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Staging.swap(staging.appending(path: spelling), into: item.value, dispose: Disposal.delete.callAsFunction)
-        }
+        let pairs = zip(spellings, sorted).map { (staging.appending(path: $0), $1.value) }
+        try Staging.swap(pairs, beside: first.value, dispose: Disposal.delete.callAsFunction)
     }
 
     // MARK: Unpacking

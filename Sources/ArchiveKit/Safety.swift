@@ -63,18 +63,16 @@ enum Safety {
     /// The first unsafe entry: a bad name, a link pointing out, or an entry inside a link
     /// (a link to a folder, then a file written through it, is the classic escape).
     static func firstUnsafe(_ entries: [Zip.Entry]) -> String? {
-        var links: Set<String> = []
         var targets: [String: String?] = [:]
         for entry in entries where entry.isSymlink {
-            links.insert(parts(entry.name).joined(separator: "/"))
             targets[key(parts(entry.name))] = entry.linkTarget
         }
         for entry in entries {
             if isUnsafe(entry.name) { return entry.name }
             if entry.isSymlink, linkEscapes(entry.name, target: entry.linkTarget, links: targets) { return entry.name }
             let path = parts(entry.name)
-            if path.count > 1, !links.isEmpty {
-                for length in 1..<path.count where links.contains(path[0..<length].joined(separator: "/")) { return entry.name }
+            if path.count > 1, !targets.isEmpty {
+                for length in 1..<path.count where targets[key(path[0..<length])] != nil { return entry.name }
             }
         }
         return nil

@@ -14,7 +14,10 @@ public enum Zip {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         guard let head = try? handle.read(upToCount: 4), head.count == 4 else { return false }
-        return head[0] == 0x50 && head[1] == 0x4B && [0x03, 0x05, 0x07].contains(head[2])
+        return head[0] == 0x50 && head[1] == 0x4B
+            && ((head[2] == 0x03 && head[3] == 0x04)
+                || (head[2] == 0x05 && head[3] == 0x06)
+                || (head[2] == 0x07 && head[3] == 0x08))
     }
 
     /// Every entry, from the zip's central directory (ZIP64 too). Reads only the directory.
@@ -65,8 +68,9 @@ public enum Zip {
     /// The names at the top of the zip ("Saves", "config.ini"), macOS metadata left out.
     public static func topLevelNames(_ entries: [Entry]) -> [String] {
         var seen: [String] = []
+        var names: Set<String> = []
         for entry in entries where !entry.isMacMetadata {
-            if let first = Safety.parts(entry.name).first, !seen.contains(first) { seen.append(first) }
+            if let first = Safety.parts(entry.name).first, names.insert(first).inserted { seen.append(first) }
         }
         return seen
     }
@@ -107,12 +111,14 @@ public enum Zip {
 
     private static func unpack(_ zip: URL, _ folder: URL, _ replacing: Bool, _ replaced: Disposal, _ dropsQuarantine: Bool,
                                _ maxBytes: UInt64?, _ maxEntries: Int?, _ stop: Work.Stop) throws -> URL {
-        let entries = try entries(zip)
+        // Map and read the directory once; verify local headers after the fast directory checks.
+        let data = try mappedZip(zip)
+        let (entries, directoryOffset) = try readDirectory(data)
         if let bad = unsafeEntry(entries) { throw ArchiveError.unsafeEntry(bad) }
         if let maxEntries, entries.count > maxEntries { throw ArchiveError.tooLarge }
         if let maxBytes, try totalSize(entries) > maxBytes { throw ArchiveError.tooLarge }
         // ditto may unpack from the local headers: they must say what the directory says.
-        _ = try checkedEntries(zip)
+        try verifyLocalHeaders(entries, directoryOffset: directoryOffset, in: data)
         // ditto writes what the data holds, whatever the zip declares: with a limit, every entry is inflated and
         // counted first (no disk used), and one longer than its declared size is refused.
         if maxBytes != nil {
@@ -223,7 +229,8 @@ public enum Zip {
     }
 
     private static func test(_ zip: URL, _ stop: Work.Stop) throws {
-        let output = try Tool.run("/usr/bin/unzip", ["-tqq", zip.path], stop: stop)
+        // -P "" keeps unzip from opening /dev/tty to prompt for a password on an encrypted zip.
+        let output = try Tool.run("/usr/bin/unzip", ["-P", "", "-tqq", zip.path], stop: stop)
         guard output.succeeded else { throw ArchiveError.toolFailed(failure(output)) }
     }
 
@@ -320,14 +327,16 @@ public enum Zip {
         var dropsDSStore: Bool
     }
 
-    /// Each file under its own name, "name 2" for a second one.
+    /// Each file under its own name, "name 2" for a second one (compared without case or Unicode composition,
+    /// as APFS does, so gathering never collides).
     private static func topLevel(_ files: [URL]) -> [String: URL] {
         var entries: [String: URL] = [:]
+        var taken: Set<String> = []
         for file in files {
             let (stem, ext) = UniqueName.split(file.lastPathComponent)
             var name = file.lastPathComponent
             var number = 2
-            while entries[name] != nil {
+            while !taken.insert(Safety.key([name])).inserted {
                 name = "\(stem) \(number)" + (ext.isEmpty ? "" : ".\(ext)")
                 number += 1
             }

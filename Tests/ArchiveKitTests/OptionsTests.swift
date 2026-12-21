@@ -124,9 +124,11 @@ func md5(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(fo
     @Test func dropsQuarantineFromAnArchiveUnpackedByTar() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
-        try writeText("run", to: root.appending(path: "src/Game/game"))
-        let archive = root.appending(path: "g.7z")
-        try await Shell.run("/usr/bin/tar", ["--format", "7zip", "-cf", archive.path, "Game"], in: root.appending(path: "src")).check()
+        let source = root.appending(path: "src/Game/game")
+        try writeText("run", to: source)
+        try await Shell.run("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;Test;", source.path]).check()
+        let archive = root.appending(path: "g.tar.gz")
+        try await Shell.run("/usr/bin/tar", ["-czf", archive.path, "Game"], in: root.appending(path: "src")).check()
         try await Shell.run("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;Test;", archive.path]).check()
         func quarantined(_ url: URL) -> Bool { getxattr(url.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
 
@@ -150,6 +152,7 @@ func md5(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(fo
         try bytes.write(to: zip)
         #expect(try Zip.entries(zip)[0].flags & 1 == 1)
         #expect(throws: ArchiveError.self) { try Zip.readSync("a.txt", from: zip, limit: 10) }
+        #expect(throws: ArchiveError.self) { try Zip.testSync(zip) }
     }
 }
 
@@ -168,6 +171,12 @@ func md5(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(fo
         #expect(try Zip.readSync("game 2.log", from: zip, limit: 10) == Data("log 2".utf8))
         let sync = try Zip.packSync(files: [root.appending(path: "c/about.txt")], to: root.appending(path: "s.zip"))
         #expect(try Zip.names(sync) == ["about.txt"])
+        // Case-differing duplicates must not collide on APFS.
+        try writeText("upper", to: root.appending(path: "d/Report.log"))
+        try writeText("lower", to: root.appending(path: "e/report.log"))
+        let cased = try Zip.packSync(files: [root.appending(path: "d/Report.log"), root.appending(path: "e/report.log")],
+                                     to: root.appending(path: "cased.zip"))
+        #expect(Set(try Zip.names(cased)) == ["Report.log", "report 2.log"])
         await #expect(throws: ArchiveError.nothingToBackUp) { try await Zip.pack(files: [root.appending(path: "gone")], to: root.appending(path: "n.zip")) }
     }
 

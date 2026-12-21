@@ -128,4 +128,27 @@ import Testing
         #expect(try Zip.names(zip) == ["good.txt"])
         try await expectRefused(maker, .unsafeEntry("good.txt"))
     }
+
+    @Test func anEntryThroughASymlinkUnderDifferentCaseIsRefused() async throws {
+        var maker = ZipMaker()
+        maker.items.append(.init(name: "dir", data: Data("sub".utf8), mode: 0o120777))
+        maker.file("DIR/payload.txt", "evil")
+        try await expectRefused(maker, .unsafeEntry("DIR/payload.txt"))
+    }
+
+    @Test func aCraftedEntryCountLargerThanDirectoryIsDamaged() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        maker.file("a.txt", "hello")
+        let zip = root.appending(path: "many.zip")
+        try maker.write(to: zip)
+        var bytes = try Data(contentsOf: zip)
+        // EOCD is the last 22 bytes; total entries is at offset +10 (2 bytes).
+        let eocd = bytes.count - 22
+        bytes[eocd + 10] = 0xFF
+        bytes[eocd + 11] = 0xFF
+        try bytes.write(to: zip)
+        #expect(throws: ArchiveError.damaged("more entries than directory")) { try Zip.entries(zip) }
+    }
 }
