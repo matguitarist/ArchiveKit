@@ -60,4 +60,22 @@ import Testing
         try Tool.run("/bin/echo", ["hello"], to: file, limit: 1000, stop: Work.Stop())
         #expect(readText(file) == "hello\n")
     }
+
+    @Test func aWriteFailureInToolRunIsNeverSilentEvenWhenChildExitsZero() throws {
+        // echo exits 0 quickly: write error must still surface rather than succeeding silently.
+        #expect(throws: CocoaError.self) {
+            try Tool.run("/bin/echo", ["hello"], limit: 1000, stop: Work.Stop()) { _ in
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+
+        // Racing stopTool against a continuous stream (yes) must stop the child promptly and throw the write error.
+        let started = Date()
+        #expect(throws: CocoaError.self) {
+            try Tool.run("/usr/bin/yes", [], limit: 1 << 20, stop: Work.Stop()) { _ in
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
 }

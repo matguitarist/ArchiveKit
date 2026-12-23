@@ -227,6 +227,48 @@ import Testing
         let left = contents(root).filter { !$0.hasPrefix("src") && $0 != "big.zip" }
         #expect(left.isEmpty || left == ["out", "out/big.bin"])
     }
+
+    @Test func brokenSymlinkAtTargetRefusesWhenReplacingIsFalse() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        maker.file("new.txt", "new")
+        let zip = root.appending(path: "z.zip")
+        try maker.write(to: zip)
+        let dangling = root.appending(path: "out")
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: root.appending(path: "missing").path)
+        await #expect(throws: ArchiveError.exists(dangling)) { try await Zip.unpack(zip, into: dangling) }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: dangling.path) == root.appending(path: "missing").path)
+    }
+
+    @Test func swapRollbackUsesRmdirForCreatedEmptyParentsOnly() throws {
+        let root = try temporaryFolder()
+        let lockedDir = root.appending(path: "locked")
+        defer {
+            chmod(lockedDir.path, 0o755)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let incoming1 = root.appending(path: "in1")
+        let incoming2 = root.appending(path: "in2")
+        try writeText("one", to: incoming1)
+        try writeText("two", to: incoming2)
+
+        let anchor = root.appending(path: "anchor")
+        let target1 = root.appending(path: "new/deep/file1")
+        try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+        try writeText("keep", to: lockedDir.appending(path: "precious.txt"))
+        let target2 = lockedDir.appending(path: "file2")
+        // Make target2 fail to move in after new/deep was created and file1 moved in.
+        chmod(lockedDir.path, 0o555)
+
+        #expect(throws: (any Error).self) {
+            try Staging.swap([(incoming1, target1), (incoming2, target2)], beside: anchor, dispose: Disposal.delete.callAsFunction)
+        }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "new").path))
+        #expect(readText(incoming1) == "one")
+        #expect(readText(incoming2) == "two")
+        #expect(readText(lockedDir.appending(path: "precious.txt")) == "keep")
+    }
 }
 
 final class Recorder: @unchecked Sendable {

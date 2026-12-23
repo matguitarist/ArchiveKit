@@ -21,8 +21,12 @@ enum Staging {
     /// Puts `incoming` at `target`. What was there is moved aside first, into a hidden folder under its own
     /// name (so it reaches the Trash as "Saves", not as a hidden work name), and handed to `dispose` only
     /// once `incoming` is in place; when the move fails, it goes back.
-    static func swap(_ incoming: URL, into target: URL, dispose: (URL) throws -> Void) throws {
+    static func swap(_ incoming: URL, into target: URL, replacing: Bool = true, dispose: (URL) throws -> Void) throws {
         let files = FileManager.default
+        if !replacing {
+            try moveNew(incoming, to: target)
+            return
+        }
         guard files.fileExists(atPath: target.path) || isLink(target) else {
             try files.moveItem(at: incoming, to: target)
             return
@@ -52,7 +56,8 @@ enum Staging {
     /// folder beside `anchor`, under its own name), then the new ones go in. When any move fails, the new
     /// ones go back to where they came from and the old ones to their places, and the error is thrown.
     /// The old ones go to `dispose` only once every new one is in place.
-    static func swap(_ pairs: [(incoming: URL, target: URL)], beside anchor: URL, dispose: (URL) throws -> Void) throws {
+    static func swap(_ pairs: [(incoming: URL, target: URL)], beside anchor: URL, replacing: Bool = true,
+                     dispose: (URL) throws -> Void) throws {
         let files = FileManager.default
         guard !pairs.isEmpty else { return }
         let holder = try folder(beside: anchor, purpose: "old")
@@ -62,11 +67,21 @@ enum Staging {
         do {
             for (index, pair) in pairs.enumerated() {
                 let parent = pair.target.deletingLastPathComponent()
-                if !files.fileExists(atPath: parent.path) {
-                    try files.createDirectory(at: parent, withIntermediateDirectories: true)
-                    madeFolders.append(parent)
+                var missing: [URL] = []
+                var cursor = parent
+                while cursor.path != "/", !exists(cursor) {
+                    missing.append(cursor)
+                    cursor = cursor.deletingLastPathComponent()
                 }
-                guard files.fileExists(atPath: pair.target.path) || isLink(pair.target) else { continue }
+                if !missing.isEmpty {
+                    try files.createDirectory(at: parent, withIntermediateDirectories: true)
+                    madeFolders.append(contentsOf: missing.reversed())
+                }
+                guard replacing else {
+                    if exists(pair.target) { throw ArchiveError.exists(pair.target) }
+                    continue
+                }
+                guard exists(pair.target) else { continue }
                 let slot = holder.appending(path: String(index), directoryHint: .isDirectory)
                 try files.createDirectory(at: slot, withIntermediateDirectories: false)
                 let old = slot.appending(path: pair.target.lastPathComponent)
@@ -74,13 +89,17 @@ enum Staging {
                 asideOld.append((old, pair.target))
             }
             for pair in pairs {
-                try files.moveItem(at: pair.incoming, to: pair.target)
+                if replacing {
+                    try files.moveItem(at: pair.incoming, to: pair.target)
+                } else {
+                    try moveNew(pair.incoming, to: pair.target)
+                }
                 placed.append(pair)
             }
         } catch {
             for pair in placed.reversed() { try? files.moveItem(at: pair.target, to: pair.incoming) }
             for item in asideOld.reversed() { try? files.moveItem(at: item.old, to: item.target) }
-            for made in madeFolders.reversed() { try? files.removeItem(at: made) }
+            for made in madeFolders.reversed() { _ = rmdir(made.path) }
             try? files.removeItem(at: holder)
             throw error
         }
@@ -109,8 +128,27 @@ enum Staging {
         if let folder = targets.first(where: isFolder) { throw ArchiveError.exists(folder) }
     }
 
+    static func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path) || isLink(url)
+    }
+
+    /// Atomically moves `incoming` to `target` only if `target` does not exist; throws `.exists` otherwise.
+    private static func moveNew(_ incoming: URL, to target: URL) throws {
+        if renamex_np(incoming.path, target.path, UInt32(RENAME_EXCL)) == 0 { return }
+        let code = errno
+        if code == EEXIST { throw ArchiveError.exists(target) }
+        if code != ENOTSUP { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        if exists(target) { throw ArchiveError.exists(target) }
+        do {
+            try FileManager.default.moveItem(at: incoming, to: target)
+        } catch CocoaError.fileWriteFileExists {
+            throw ArchiveError.exists(target)
+        }
+    }
+
     static func isLink(_ url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        var info = stat()
+        return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFLNK
     }
 }
 

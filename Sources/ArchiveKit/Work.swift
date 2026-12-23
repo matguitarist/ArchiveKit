@@ -13,6 +13,7 @@ enum Work {
     final class Stop: Sendable {
         private struct State {
             var cancelled = false
+            var stopRequested = false
             var running: Shell.RunningCommand?
         }
 
@@ -34,7 +35,11 @@ enum Work {
 
         /// Stops the tool running now, and only it: the work goes on (a tool past its output limit).
         func stopTool() {
-            state.withLock { $0.running }?.stop()
+            let running = state.withLock { state in
+                state.stopRequested = true
+                return state.running
+            }
+            running?.stop()
         }
 
         /// Runs `tool` and waits for it: the caller's flag goes to ProcessKit as `options.cancel`, and a
@@ -42,15 +47,18 @@ enum Work {
         func run(_ tool: String, _ arguments: [String], _ options: Shell.Options) throws -> Shell.Output {
             var options = options
             options.cancel = caller
+            state.withLock { $0.stopRequested = false }
             let command = try Shell.start(tool, arguments, options: options)
             let stopNow = state.withLock { state in
-                if state.cancelled { return true }
                 state.running = command
-                return false
+                return state.cancelled || state.stopRequested
             }
             if stopNow { command.stop() }
             let output = command.waitSync()
-            state.withLock { $0.running = nil }
+            state.withLock { state in
+                state.running = nil
+                state.stopRequested = false
+            }
             if output.cancelled || isCancelled { throw CancellationError() }
             return output
         }
@@ -96,22 +104,39 @@ enum Tool {
     /// Runs `tool` with its stdout written to `file`, at most `limit` bytes: past it the tool is stopped and
     /// `.tooLarge` thrown, so a lying archive can't fill the disk. `.toolFailed` when it fails.
     static func run(_ tool: String, _ arguments: [String], to file: URL, limit: UInt64, stop: Work.Stop) throws {
-        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path]) }
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+        }
         let handle = try FileHandle(forWritingTo: file)
         defer { try? handle.close() }
-        struct Count { var bytes: UInt64 = 0; var over = false; var failed = false }
+        try run(tool, arguments, limit: limit, stop: stop) { chunk in
+            try handle.write(contentsOf: chunk)
+        }
+    }
+
+    /// Runs `tool` with its stdout handed chunk by chunk to `write`, at most `limit` bytes: past it the tool
+    /// is stopped and `.tooLarge` thrown. A throwing `write` stops the tool and surfaces that error even if
+    /// the child exited 0 before the stop arrived.
+    static func run(_ tool: String, _ arguments: [String], limit: UInt64, stop: Work.Stop,
+                    write: @escaping @Sendable (Data) throws -> Void) throws {
+        struct Count { var bytes: UInt64 = 0; var over = false; var writeError: (any Error)? }
         let count = OSAllocatedUnfairLock(initialState: Count())
         // Through a pipe, so each chunk is counted before it's written; ProcessKit keeps only the end of it.
         var options = Shell.Options(keepsLast: 64 << 10)
         options.onChunk = { chunk in
-            let write = count.withLock { count in
-                guard !count.over, !count.failed else { return false }
+            let shouldWrite = count.withLock { count in
+                guard !count.over, count.writeError == nil else { return false }
                 guard limit - count.bytes >= UInt64(chunk.count) else { count.over = true; return false }
                 count.bytes += UInt64(chunk.count)
                 return true
             }
-            if write {
-                do { try handle.write(contentsOf: chunk) } catch { count.withLock { $0.failed = true }; stop.stopTool() }
+            if shouldWrite {
+                do {
+                    try write(chunk)
+                } catch {
+                    count.withLock { $0.writeError = error }
+                    stop.stopTool()
+                }
             } else if count.withLock({ $0.over }) {
                 stop.stopTool()
             }
@@ -120,9 +145,13 @@ enum Tool {
         do {
             output = try run(tool, arguments, options, stop: stop)
         } catch is CancellationError where !stop.isCancelled {
-            throw count.withLock { $0.over } ? ArchiveError.tooLarge : CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+            let state = count.withLock { $0 }
+            if state.over { throw ArchiveError.tooLarge }
+            throw state.writeError ?? CancellationError()
         }
-        if count.withLock({ $0.over }) { throw ArchiveError.tooLarge }
+        let state = count.withLock { $0 }
+        if state.over { throw ArchiveError.tooLarge }
+        if let writeError = state.writeError { throw writeError }
         guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
     }
 }

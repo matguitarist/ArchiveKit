@@ -192,6 +192,17 @@ func md5(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(fo
         #expect(throws: ArchiveError.unsafeEntry("../evil")) {
             try Zip.packSync(entries: ["../evil": root.appending(path: "parts/1")], to: root.appending(path: "e.zip"))
         }
+        // Case- and composition-insensitive collisions in pack(entries:) must not fail on APFS.
+        let cased = try Zip.packSync(entries: ["Report.log": root.appending(path: "parts/1"),
+                                               "report.log": root.appending(path: "parts/2"),
+                                               "sub/caf\u{E9}.txt": root.appending(path: "parts/1"),
+                                               "Sub/cafe\u{301}.txt": root.appending(path: "parts/2")],
+                                     to: root.appending(path: "cased.zip"), folderEntries: false)
+        let casedNames = try Zip.names(cased)
+        #expect(casedNames.count == 4)
+        #expect(Set(casedNames.map { Safety.key(Safety.parts($0)) }) == ["report.log", "report 2.log", "sub/café.txt", "sub/café 2.txt"])
+        #expect(try Zip.readSync("Report.log", from: cased, limit: 10) == Data("chip 1".utf8))
+        #expect(try Zip.readSync("report 2.log", from: cased, limit: 10) == Data("chip 2".utf8))
         #expect(contents(root).filter { $0.hasPrefix(".") }.isEmpty)
     }
 
@@ -203,14 +214,62 @@ func md5(_ data: Data) -> String { Insecure.MD5.hash(data: data).map { String(fo
         try writeText("s2", to: folder.appending(path: "Saves/Slot 2/save"))
         try writeText("finder", to: folder.appending(path: "Saves/Slot 1/.DS_Store"))
         try writeText("finder", to: folder.appending(path: ".DS_Store"))
+        try writeText("keep", to: folder.appending(path: "foo.DS_Store"))
+        try writeText("keep2", to: folder.appending(path: "Saves/notes.DS_Store"))
         let zip = try await Zip.pack(folder, to: root.appending(path: "i.zip"), items: ["Saves/Slot 1"], macMetadata: false)
         #expect(try fileNames(zip) == ["Saves/Slot 1/save", "Saves/Slot 1/.DS_Store"])
         let clean = try await Zip.pack(folder, to: root.appending(path: "c.zip"), dropsDSStore: true)
-        #expect(try Zip.names(clean).filter { $0.hasSuffix(".DS_Store") }.isEmpty)
-        #expect(try fileNames(clean) == ["Saves/Slot 1/save", "Saves/Slot 2/save"])
+        #expect(try Zip.names(clean).filter { $0.hasSuffix("/.DS_Store") || $0 == ".DS_Store" || $0.hasSuffix("/._.DS_Store") || $0 == "._.DS_Store" }.isEmpty)
+        #expect(try fileNames(clean) == ["Saves/Slot 1/save", "Saves/Slot 2/save", "foo.DS_Store", "Saves/notes.DS_Store"])
         let flat = try Zip.packSync(folder, to: root.appending(path: "f.zip"), keepParent: true, folderEntries: false, dropsDSStore: true)
         #expect(try Zip.names(flat).allSatisfy { !$0.hasSuffix("/") })
-        #expect(Set(try Zip.names(flat).filter { !$0.hasPrefix("__MACOSX") }) == ["Emulation/Saves/Slot 1/save", "Emulation/Saves/Slot 2/save"])
+        #expect(Set(try Zip.names(flat).filter { !$0.hasPrefix("__MACOSX") }) == ["Emulation/Saves/Slot 1/save", "Emulation/Saves/Slot 2/save", "Emulation/foo.DS_Store", "Emulation/Saves/notes.DS_Store"])
+    }
+
+    @Test func unzipPatternEscapesLeadingDashAndBackslash() async throws {
+        #expect(Zip.unzipPattern("-x") == "[-]x")
+        #expect(Zip.unzipPattern("-x/a-b") == "[-]x/a-b")
+        #expect(Zip.unzipPattern("a\\b*?[1]") == "a\\\\b[*][?][[]1]")
+
+        // Verify against the real /usr/bin/unzip that -x doesn't act as exclude flag and backslash matches literally.
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        maker.file("-x", "dashx")
+        maker.file("a\\b", "backslash")
+        maker.file("other.txt", "other")
+        let zip = root.appending(path: "pat.zip")
+        try maker.write(to: zip)
+
+        let dashOut = try await Shell.run("/usr/bin/unzip", ["-P", "", "-p", zip.path, Zip.unzipPattern("-x")]).check()
+        #expect(dashOut.stdout == Data("dashx".utf8))
+        let bsOut = try await Shell.run("/usr/bin/unzip", ["-P", "", "-p", zip.path, Zip.unzipPattern("a\\b")]).check()
+        #expect(bsOut.stdout == Data("backslash".utf8))
+    }
+
+    @Test func unpackReportsMonotonicByteProgress() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        maker.file("a.bin", String(repeating: "a", count: 4096))
+        maker.file("sub/b.bin", String(repeating: "b", count: 8192))
+        let zip = root.appending(path: "prog.zip")
+        try maker.write(to: zip)
+
+        let events = ProgressRecorder()
+        try await Zip.unpack(zip, into: root.appending(path: "out1"), progress: { done, total in
+            events.record(done, total)
+        })
+        let recorded = events.snapshot()
+        #expect(recorded.first == ProgressEvent(done: 0, total: 12_288))
+        #expect(recorded.last == ProgressEvent(done: 12_288, total: 12_288))
+        #expect(recorded.isMonotonic)
+
+        let syncEvents = ProgressRecorder()
+        try Zip.unpackSync(zip, into: root.appending(path: "out2"), progress: { done, total in
+            syncEvents.record(done, total)
+        })
+        #expect(syncEvents.snapshot().last == ProgressEvent(done: 12_288, total: 12_288))
     }
 }
 

@@ -172,6 +172,61 @@ import Testing
         await #expect(throws: ArchiveError.self) { try await AnyArchive.unpack(archive, into: root.appending(path: "out")) }
         #expect(contents(root) == ["bad.7z"])
     }
+
+    @Test func namesPreserveCarriageReturnsWithoutSplitting() {
+        let raw = Data("App/\nApp/Icon\r\nApp/a\rb\nApp/ok.txt\n".utf8)
+        #expect(AnyArchive.parseNames(raw) == ["App/", "App/Icon\r", "App/a\rb", "App/ok.txt"])
+    }
+
+    @Test func brokenSymlinkAtTargetRefusesWhenReplacingIsFalse() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeText("pak", to: root.appending(path: "src/a.txt"))
+        let archive = root.appending(path: "a.tar.gz")
+        try await Shell.run("/usr/bin/tar", ["-czf", archive.path, "a.txt"], in: root.appending(path: "src")).check()
+        let dangling = root.appending(path: "out")
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: root.appending(path: "missing").path)
+        await #expect(throws: ArchiveError.exists(dangling)) { try await AnyArchive.unpack(archive, into: dangling) }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: dangling.path) == root.appending(path: "missing").path)
+    }
+
+    @Test func unpackReportsProgressAndDirectStreamStopsPromptlyOnError() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data((0..<(2 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+        try FileManager.default.createDirectory(at: root.appending(path: "src/Mod"), withIntermediateDirectories: true)
+        try payload.write(to: root.appending(path: "src/Mod/big.bin"))
+        try writeText("small", to: root.appending(path: "src/Mod/small.txt"))
+        let archive = root.appending(path: "mod.tar")
+        try await Shell.run("/usr/bin/tar", ["-cf", archive.path, "Mod"], in: root.appending(path: "src")).check()
+
+        // Progress reporting on unpack.
+        let events = ProgressRecorder()
+        try await AnyArchive.unpack(archive, into: root.appending(path: "out"), progress: { done, total in
+            events.record(done, total)
+        })
+        let recorded = events.snapshot()
+        #expect(recorded.first == ProgressEvent(done: 0, total: 3))
+        #expect(recorded.last == ProgressEvent(done: 3, total: 3))
+        #expect(recorded.isMonotonic)
+
+        // Direct stream delivers all bytes without staging to /tmp.
+        var streamed = Data()
+        try AnyArchive.stream("Mod/big.bin", from: archive) { streamed.append($0) }
+        #expect(streamed == payload)
+
+        // Throwing inside chunk stops tar promptly and propagates the caller's error.
+        struct StopStream: Error {}
+        var seenChunks = 0
+        #expect(throws: StopStream.self) {
+            try AnyArchive.stream("Mod/big.bin", from: archive) { _ in
+                seenChunks += 1
+                throw StopStream()
+            }
+        }
+        #expect(seenChunks == 1)
+        #expect(throws: ArchiveError.tooLarge) { try AnyArchive.readSync("Mod/small.txt", from: archive, limit: -1) }
+    }
 }
 
 @Suite struct UniqueNameTests {
@@ -185,6 +240,9 @@ import Testing
         #expect(UniqueName.url(for: "Backup.zip", in: root).lastPathComponent == "Backup 3.zip")
         try FileManager.default.createDirectory(at: root.appending(path: "My.Project"), withIntermediateDirectories: true)
         #expect(UniqueName.name(for: "My.Project", in: root, isFolder: true) == "My.Project 2")
+        // A broken symlink must count as taken.
+        try FileManager.default.createSymbolicLink(atPath: root.appending(path: "Backup 3.zip").path, withDestinationPath: root.appending(path: "missing").path)
+        #expect(UniqueName.name(for: "Backup.zip", in: root) == "Backup 4.zip")
     }
 
     @Test func splitsAndReadsNumbers() {

@@ -223,4 +223,59 @@ import Testing
         let sorted = [backup("x - Auto"), backup("x - Auto 3"), backup("x - Auto 2")].sorted(by: BackupFolder.newerFirst)
         #expect(sorted.map(\.name) == ["x - Auto 3", "x - Auto 2", "x - Auto"])
     }
+
+    @Test func restoreSurfacesUnreadableAndToolErrorsInsteadOfMaskingAsNotABackup() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BackupFolder(root: root.appending(path: "B"), disposal: .delete)
+        try FileManager.default.createDirectory(at: store.root, withIntermediateDirectories: true)
+        let folder = try saves(root)
+
+        // Missing backup file throws .unreadable, not .notABackup.
+        let missing = BackupFolder.Backup(url: store.root.appending(path: "missing.zip"), date: .now, size: 0)
+        await #expect(throws: ArchiveError.unreadable(missing.url)) { try await store.restore(missing, into: folder) }
+
+        // Unsupported compression method inside an otherwise valid zip fails in ditto -> .toolFailed (not masked as .notABackup).
+        var maker = ZipMaker()
+        maker.file("file.txt", "payload")
+        let corrupt = store.root.appending(path: "corrupt.zip")
+        try maker.write(to: corrupt)
+        var bytes = try Data(contentsOf: corrupt)
+        bytes[8] = 99 // local header method
+        let central = try #require(bytes.lastRange(of: Data([0x50, 0x4B, 0x01, 0x02])))
+        bytes[central.lowerBound + 10] = 99 // central directory method
+        try bytes.write(to: corrupt)
+        let backup = try store.backup(at: corrupt)
+        do {
+            try await store.restore(backup, into: folder)
+            Issue.record("expected .toolFailed")
+        } catch let error as ArchiveError {
+            guard case .toolFailed = error else { Issue.record("expected .toolFailed, got \(error)"); return }
+        }
+    }
+
+    @Test func backUpSkipsBrokenSymlinksAndHandlesConcurrentSameSecondCalls() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BackupFolder(root: root.appending(path: "B"), disposal: .delete)
+        try FileManager.default.createDirectory(at: store.root, withIntermediateDirectories: true)
+        let folder = try saves(root)
+        let date = Date(timeIntervalSince1970: 1_764_000_000)
+        let expected = BackupFolder.stamp(date) + ".zip"
+        try FileManager.default.createSymbolicLink(atPath: store.root.appending(path: expected).path,
+                                                   withDestinationPath: root.appending(path: "missing").path)
+        let first = try await store.backUp(from: folder, date: date)
+        #expect(first.name == BackupFolder.stamp(date) + " 2")
+
+        // Concurrent backUp calls with identical date/label should all succeed with distinct names.
+        let results = try await withThrowingTaskGroup(of: BackupFolder.Backup.self) { group in
+            for _ in 0..<4 {
+                group.addTask { try await store.backUp(from: folder, label: "Auto", date: date) }
+            }
+            var all: [BackupFolder.Backup] = []
+            for try await item in group { all.append(item) }
+            return all
+        }
+        #expect(Set(results.map(\.url)).count == 4)
+    }
 }

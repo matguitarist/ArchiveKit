@@ -82,4 +82,20 @@ import Testing
         try writeText("hello", to: root.appending(path: "t.zip"))
         #expect(throws: ArchiveError.notAZip(size: 5)) { try Zip.open(root.appending(path: "t.zip")) }
     }
+
+    @Test func negativeLimitThrowsTooLargeWithoutCrashing() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var maker = ZipMaker()
+        maker.file("a.txt", "hello")
+        maker.file("empty.txt", "")
+        let zip = root.appending(path: "lim.zip")
+        try maker.write(to: zip)
+        let opened = try Zip.open(zip)
+        for entry in opened.entries {
+            #expect(throws: ArchiveError.tooLarge) { try opened.readSync(entry, limit: -1) }
+            await #expect(throws: ArchiveError.tooLarge) { try await opened.read(entry, limit: Int.min) }
+        }
+        #expect(throws: ArchiveError.tooLarge) { try Zip.readSync("a.txt", from: zip, limit: -5) }
+    }
 }

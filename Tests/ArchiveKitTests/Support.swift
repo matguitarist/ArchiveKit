@@ -127,3 +127,30 @@ extension Data {
 func infoZip(_ items: [String], in folder: URL, to zip: URL) async throws {
     try await Shell.run("/usr/bin/zip", ["-qry", zip.path] + items, in: folder).check()
 }
+
+struct ProgressEvent: Equatable, Sendable {
+    let done: Int64
+    let total: Int64?
+}
+
+final class ProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [ProgressEvent] = []
+
+    func record(_ done: Int64, _ total: Int64?) {
+        lock.withLock { items.append(ProgressEvent(done: done, total: total)) }
+    }
+
+    func snapshot() -> [ProgressEvent] { lock.withLock { items } }
+}
+
+extension Array where Element == ProgressEvent {
+    var isMonotonic: Bool {
+        guard !isEmpty else { return false }
+        for index in 1..<count {
+            if self[index].done < self[index - 1].done { return false }
+            if let total = self[index].total, self[index].done > total { return false }
+        }
+        return true
+    }
+}

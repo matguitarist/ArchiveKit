@@ -55,6 +55,12 @@ import Testing
         #expect(readText(zip) == "old")
         try await Zip.pack(folder, to: zip, replacing: true)
         #expect(Zip.isZip(zip))
+
+        // Broken symlink at target zip must also refuse when replacing is false.
+        let danglingZip = root.appending(path: "dangling.zip")
+        try FileManager.default.createSymbolicLink(atPath: danglingZip.path, withDestinationPath: root.appending(path: "missing").path)
+        await #expect(throws: ArchiveError.exists(danglingZip)) { try await Zip.pack(folder, to: danglingZip) }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: danglingZip.path) == root.appending(path: "missing").path)
     }
 
     @Test func packedAndUnpackedIsTheSame() async throws {

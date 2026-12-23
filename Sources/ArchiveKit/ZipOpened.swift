@@ -82,9 +82,9 @@ extension Zip {
         // MARK: Bodies
 
         func read(_ entry: Entry, _ limit: Int, _ stop: Work.Stop) throws -> Data {
-            if entry.size > UInt64(limit) { throw ArchiveError.tooLarge }
+            guard limit >= 0, entry.size <= UInt64(limit) else { throw ArchiveError.tooLarge }
             var data = Data()
-            data.reserveCapacity(Int(entry.size))
+            data.reserveCapacity(Int(min(entry.size, 1_048_576)))
             try Zip.stream(entry, in: url, stop: stop) { chunk in
                 guard data.count + chunk.count <= limit else { throw ArchiveError.tooLarge }
                 data.append(chunk)

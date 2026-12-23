@@ -86,12 +86,23 @@ public struct BackupFolder: Sendable {
 
         let base = clean(name ?? Self.stamp(date))
         let suffix = label.map { $0.isEmpty ? "" : " - " + clean($0) } ?? ""
-        var zip = root.appending(path: base + suffix + ".zip")
-        var number = 2
-        while files.fileExists(atPath: zip.path) {
-            zip = root.appending(path: "\(base) \(number)\(suffix).zip")
-            number += 1
+        var number = 1
+        for _ in 0..<32 {
+            var zip: URL
+            repeat {
+                let stem = number == 1 ? base : "\(base) \(number)"
+                zip = root.appending(path: stem + suffix + ".zip")
+                number += 1
+            } while Staging.exists(zip)
+            do {
+                try await Zip.pack(folder, to: zip, items: items == nil ? nil : present, keepParent: keepParent, macMetadata: macMetadata, cancel: cancel)
+                try? files.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: zip.path)
+                return try backup(at: zip)
+            } catch ArchiveError.exists {
+                continue
+            }
         }
+        let zip = root.appending(path: "\(base) \(number)\(suffix).zip")
         try await Zip.pack(folder, to: zip, items: items == nil ? nil : present, keepParent: keepParent, macMetadata: macMetadata, cancel: cancel)
         try? files.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: zip.path)
         return try backup(at: zip)
@@ -153,8 +164,10 @@ public struct BackupFolder: Sendable {
         do {
             try await Zip.unpack(backup.url, into: staging, cancel: cancel)
         } catch let error as ArchiveError {
-            if case .unsafeEntry = error { throw error }
-            throw ArchiveError.notABackup
+            switch error {
+            case .notAZip, .damaged: throw ArchiveError.notABackup
+            default: throw error
+            }
         }
         var content = keepsTopFolder ? staging : Zip.contentFolder(staging)
         if let accept, content != staging, accept(staging) { content = staging }

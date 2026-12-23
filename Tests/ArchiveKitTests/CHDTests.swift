@@ -64,16 +64,22 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
             for index in 0..<count { data[offset + index] = UInt8((value >> UInt64((count - 1 - index) * 8)) & 0xFF) }
             return data
         }
-        // Metadata offsets near 2^64, inside the header, past the end.
+        // Metadata offsets near 2^64, inside the header, past the end: refused with nil.
         for offset: UInt64 in [.max, .max - 8, 3, 123, UInt64(good.count), UInt64(good.count) - 4, 1 << 40] {
             let header = CHD.header(try write(patched(48, offset), in: root))
-            #expect(header?.kind == .other, "\(offset)")
+            #expect(header == nil, "\(offset)")
         }
-        // An entry pointing at itself, or back at the first one.
+        // An entry pointing at itself, or back at an earlier entry: refused with nil.
         var looping = patched(124 + 8, 124)
-        #expect(CHD.header(try write(looping, in: root))?.tracks == 1)
+        #expect(CHD.header(try write(looping, in: root)) == nil)
         looping = patched(124 + 8, 124 + 4)
-        #expect(CHD.header(try write(looping, in: root)) != nil)
+        #expect(CHD.header(try write(looping, in: root)) == nil)
+        // A 2-entry metadata cycle: entry 0 -> entry 1 -> entry 0 must return nil.
+        var cycle = good
+        let entry1Offset = UInt64(124 + 16 + "TRACK:1 TYPE:MODE2_RAW\0".utf8.count)
+        cycle = patched(124 + 8, entry1Offset, 8, cycle)
+        cycle = patched(Int(entry1Offset) + 8, 124, 8, cycle)
+        #expect(CHD.header(try write(cycle, in: root)) == nil)
         // A chain of 5000 entries: the walk stops at 1000.
         let long = fakeCHDData(tags: Array(repeating: "CHT2", count: 5000))
         #expect(CHD.header(try write(long, in: root))?.tracks == 1000)
@@ -104,15 +110,20 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
         echo "$@" >> "$(dirname "$0")/calls"
         case "$3$5" in *slow*) sleep 30; echo slept >> "$(dirname "$0")/calls";; esac
         case "$1" in
-          create*) case "$3$5" in *bad*) echo half > "$5"; echo "Error: bad input" >&2; exit 1;; esac; echo chd > "$5";;
-          verify) case "$3" in *unverifiable*) echo "Error: hunk 3 is wrong" >&2; exit 1;; esac; exit 0;;
+          create*) case "$3$5" in *bad*) echo half > "$5"; echo "Error: bad input" >&2; exit 1;; esac
+            printf 'Compressing, 25.0%% complete...\rCompressing, 75.0%% complete...\r' >&2
+            echo chd > "$5";;
+          verify) case "$3" in *unverifiable*) echo "Error: hunk 3 is wrong" >&2; exit 1;; esac
+            printf 'Verifying, 50.0%% complete...\r' >&2
+            exit 0;;
           extractcd) case "$3" in *bad*) echo half > "$5"; exit 1;; esac
+            printf 'Extracting, 40.0%% complete...\rExtracting, 90.0%% complete...\r' >&2
             case "$5" in
               *.gdi) printf '2\n1 0 4 2352 track01.bin 0\n2 600 0 2352 track02.raw 0\n' > "$5"; echo a > track01.bin; echo b > track02.raw;;
               *) printf 'FILE "%s" BINARY\n' "$7" > "$5"; echo data > "$7";;
             esac;;
-          extractdvd) echo iso > "$5";;
-          extracthd) echo img > "$5";;
+          extractdvd) printf 'Extracting, 50.0%% complete...\r' >&2; echo iso > "$5";;
+          extracthd) printf 'Extracting, 50.0%% complete...\r' >&2; echo img > "$5";;
         esac
         """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -313,5 +324,68 @@ func fakeCHDData(tags: [String], logicalBytes: UInt64 = 700_000_000, codecs: Str
         let back = try await CHD.extract(chd, to: root.appending(path: "back/Game.iso"))
         #expect(try Data(contentsOf: back[0]) == Data(contentsOf: iso))
         #expect(contents(root).allSatisfy { !$0.split(separator: "/").contains { $0.hasPrefix(".") } })
+    }
+
+    @Test func brokenSymlinksRefuseWhenReplacingIsFalseAndProgressReports() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chdman = try fakeCHDMan(in: root)
+        let cue = root.appending(path: "games/Game.cue")
+        try writeText("FILE \"Game.bin\" BINARY\n", to: cue)
+
+        // Broken symlink at CHD destination refuses create when replacing is false.
+        let danglingCHD = root.appending(path: "games/Game.chd")
+        try FileManager.default.createSymbolicLink(atPath: danglingCHD.path, withDestinationPath: root.appending(path: "missing").path)
+        await #expect(throws: ArchiveError.exists(danglingCHD)) {
+            try await CHD.create(from: cue, to: danglingCHD, chdman: chdman)
+        }
+
+        // Create with progress reporting.
+        let realCHD = root.appending(path: "games/Real.chd")
+        let createEvents = ProgressRecorder()
+        try await CHD.create(from: cue, to: realCHD, chdman: chdman, progress: { done, total in
+            createEvents.record(done, total)
+        })
+        let created = createEvents.snapshot()
+        #expect(created.first == ProgressEvent(done: 0, total: 1000))
+        #expect(created.contains(ProgressEvent(done: 225, total: 1000)))
+        #expect(created.contains(ProgressEvent(done: 675, total: 1000)))
+        #expect(created.contains(ProgressEvent(done: 950, total: 1000)))
+        #expect(created.last == ProgressEvent(done: 1000, total: 1000))
+        #expect(created.isMonotonic)
+
+        // Verify with progress reporting.
+        let verifyEvents = ProgressRecorder()
+        try await CHD.verify(realCHD, chdman: chdman, progress: { done, total in
+            verifyEvents.record(done, total)
+        })
+        #expect(verifyEvents.snapshot() == [
+            ProgressEvent(done: 0, total: 1000),
+            ProgressEvent(done: 500, total: 1000),
+            ProgressEvent(done: 1000, total: 1000),
+        ])
+
+        // Broken symlink at secondary extracted target (.bin) refuses extract when replacing is false.
+        let cd = root.appending(path: "extract/Disc.chd")
+        try FileManager.default.createDirectory(at: cd.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fakeCHDData(tags: ["CHT2"]).write(to: cd)
+        let danglingBin = root.appending(path: "extract/Disc.bin")
+        try FileManager.default.createSymbolicLink(atPath: danglingBin.path, withDestinationPath: root.appending(path: "missing").path)
+        await #expect(throws: ArchiveError.exists(danglingBin)) {
+            try await CHD.extract(cd, chdman: chdman)
+        }
+        try FileManager.default.removeItem(at: danglingBin)
+
+        // Extract with progress reporting.
+        let extractEvents = ProgressRecorder()
+        try await CHD.extract(cd, chdman: chdman, progress: { done, total in
+            extractEvents.record(done, total)
+        })
+        #expect(extractEvents.snapshot() == [
+            ProgressEvent(done: 0, total: 1000),
+            ProgressEvent(done: 400, total: 1000),
+            ProgressEvent(done: 900, total: 1000),
+            ProgressEvent(done: 1000, total: 1000),
+        ])
     }
 }

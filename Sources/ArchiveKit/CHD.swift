@@ -1,4 +1,5 @@
 import Foundation
+import os
 import ProcessKit
 
 /// MAME's CHD (Compressed Hunks of Data): one compressed, lossless file per disc or disk, read by MAME, RetroArch,
@@ -77,13 +78,15 @@ public enum CHD {
         guard hunkBytes > 0, unitBytes > 0 else { return nil }
 
         // Metadata entries: a tag, flags and length, the next entry's offset, then the data. Each must sit
-        // past the header and inside the file; a loop or more than 1000 entries ends the walk.
+        // past the header and inside the file; a loop or out-of-bounds offset fails parsing.
         var tags: [String] = []
         var offset = integer(bytes, 48, 8)
         var seen = Set<UInt64>()
-        while offset != 0, tags.count < 1000, seen.insert(offset).inserted,
-              offset >= 124, offset <= fileSize, fileSize - offset >= 16,
-              let entry = read(offset, 16).map([UInt8].init), entry.count == 16 {
+        while offset != 0, tags.count < 1000 {
+            guard seen.insert(offset).inserted,
+                  offset >= 124, offset < fileSize, fileSize - offset >= 16,
+                  let entry = read(offset, 16).map([UInt8].init), entry.count == 16
+            else { return nil }
             tags.append(String(decoding: entry[0..<4], as: UTF8.self))
             offset = integer(entry, 8, 8)
         }
@@ -101,10 +104,9 @@ public enum CHD {
             kind = .other
         }
         let trackCount = tags.filter { ["CHT2", "CHTR", "CHGD"].contains($0) }.count
-        func hex(_ range: Range<Int>) -> String { bytes[range].map { String(format: "%02x", $0) }.joined() }
         return Header(kind: kind, logicalBytes: integer(bytes, 32, 8), codecs: codecs,
                       tracks: (kind == .cd || kind == .gdrom) && trackCount > 0 ? trackCount : nil,
-                      sha1: hex(84..<104), dataSHA1: hex(64..<84), hunkBytes: hunkBytes, unitBytes: unitBytes,
+                      sha1: Zip.hex(bytes[84..<104]), dataSHA1: Zip.hex(bytes[64..<84]), hunkBytes: hunkBytes, unitBytes: unitBytes,
                       hasParent: bytes[104..<124].contains { $0 != 0 })
     }
 
@@ -133,15 +135,17 @@ public enum CHD {
     ///   - replacing: false throws `.exists` when `chd` is there; true hands what was there to `replaced`.
     @discardableResult
     public static func create(from source: URL, to chd: URL, kind: Kind? = nil, hunkBytes: Int? = nil, chdman: URL? = nil,
-                              replacing: Bool = false, replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil) async throws -> URL {
-        try await Work.run(cancel) { stop in try create(source, chd, kind, hunkBytes, chdman, replacing, replaced, stop) }
+                              replacing: Bool = false, replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil,
+                              progress: (@Sendable (Int64, Int64?) -> Void)? = nil) async throws -> URL {
+        try await Work.run(cancel) { stop in try create(source, chd, kind, hunkBytes, chdman, replacing, replaced, stop, progress) }
     }
 
     /// `create` on the calling thread. Never on the main thread: a disc takes minutes.
     @discardableResult
     public static func createSync(from source: URL, to chd: URL, kind: Kind? = nil, hunkBytes: Int? = nil, chdman: URL? = nil,
-                                  replacing: Bool = false, replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil) throws -> URL {
-        try create(source, chd, kind, hunkBytes, chdman, replacing, replaced, Work.Stop(cancel))
+                                  replacing: Bool = false, replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil,
+                                  progress: (@Sendable (Int64, Int64?) -> Void)? = nil) throws -> URL {
+        try create(source, chd, kind, hunkBytes, chdman, replacing, replaced, Work.Stop(cancel), progress)
     }
 
     /// The kind a source file makes by its extension.
@@ -155,23 +159,28 @@ public enum CHD {
     }
 
     private static func create(_ source: URL, _ chd: URL, _ kind: Kind?, _ hunkBytes: Int?, _ chdman: URL?, _ replacing: Bool,
-                               _ replaced: Disposal, _ stop: Work.Stop) throws -> URL {
+                               _ replaced: Disposal, _ stop: Work.Stop, _ progress: (@Sendable (Int64, Int64?) -> Void)?) throws -> URL {
         let tool = try locate(chdman)
         guard FileManager.default.isReadableFile(atPath: source.path) else { throw ArchiveError.unreadable(source) }
-        if !replacing, FileManager.default.fileExists(atPath: chd.path) { throw ArchiveError.exists(chd) }
+        if !replacing, Staging.exists(chd) { throw ArchiveError.exists(chd) }
         let command = switch kind ?? self.kind(forSource: source) {
         case .cd, .gdrom: "createcd"
         case .dvd: "createdvd"
         case .hardDisk, .other: "createhd"
         }
+        let tracker = progress.map { ProgressTracker($0) }
+        tracker?.report(0)
         let staging = try Staging.folder(beside: chd, purpose: "chd")
         defer { try? FileManager.default.removeItem(at: staging) }
         let partial = staging.appending(path: chd.lastPathComponent)
         let hunk = hunkBytes.map { ["-hs", String($0)] } ?? []
-        try run(tool, [command, "-i", source.path, "-o", partial.path] + hunk, stop: stop)
-        try run(tool, ["verify", "-i", partial.path], stop: stop)
+        try run(tool, [command, "-i", source.path, "-o", partial.path] + hunk, stop: stop,
+                progress: tracker?.stage(scale: 9, offset: 0))
+        try run(tool, ["verify", "-i", partial.path], stop: stop,
+                progress: tracker?.stage(scale: 1, offset: 900))
         try Work.check(stop)
-        try Staging.swap(partial, into: chd, dispose: replaced.callAsFunction)
+        try Staging.swap(partial, into: chd, replacing: replacing, dispose: replaced.callAsFunction)
+        tracker?.finish()
         return chd
     }
 
@@ -179,19 +188,25 @@ public enum CHD {
 
     /// Checks every hunk of `chd` against its SHA-1 (`chdman verify`). Throws `.toolFailed` with chdman's words
     /// when it's damaged.
-    public static func verify(_ chd: URL, chdman: URL? = nil, cancel: Shell.CancelFlag? = nil) async throws {
-        try await Work.run(cancel) { stop in try verify(chd, chdman, stop) }
+    public static func verify(_ chd: URL, chdman: URL? = nil, cancel: Shell.CancelFlag? = nil,
+                              progress: (@Sendable (Int64, Int64?) -> Void)? = nil) async throws {
+        try await Work.run(cancel) { stop in try verify(chd, chdman, stop, progress) }
     }
 
     /// `verify` on the calling thread.
-    public static func verifySync(_ chd: URL, chdman: URL? = nil, cancel: Shell.CancelFlag? = nil) throws {
-        try verify(chd, chdman, Work.Stop(cancel))
+    public static func verifySync(_ chd: URL, chdman: URL? = nil, cancel: Shell.CancelFlag? = nil,
+                                  progress: (@Sendable (Int64, Int64?) -> Void)? = nil) throws {
+        try verify(chd, chdman, Work.Stop(cancel), progress)
     }
 
-    private static func verify(_ chd: URL, _ chdman: URL?, _ stop: Work.Stop) throws {
+    private static func verify(_ chd: URL, _ chdman: URL?, _ stop: Work.Stop, _ progress: (@Sendable (Int64, Int64?) -> Void)?) throws {
         let tool = try locate(chdman)
         guard FileManager.default.isReadableFile(atPath: chd.path) else { throw ArchiveError.unreadable(chd) }
-        try run(tool, ["verify", "-i", chd.path], stop: stop)
+        let tracker = progress.map { ProgressTracker($0) }
+        tracker?.report(0)
+        try run(tool, ["verify", "-i", chd.path], stop: stop,
+                progress: tracker?.stage(scale: 10, offset: 0))
+        tracker?.finish()
     }
 
     // MARK: Extracting
@@ -219,19 +234,21 @@ public enum CHD {
     ///   reads, or holds something chdman can't turn back into files.
     @discardableResult
     public static func extract(_ chd: URL, to output: URL? = nil, chdman: URL? = nil, replacing: Bool = false,
-                               replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil) async throws -> [URL] {
-        try await Work.run(cancel) { stop in try extract(chd, output, chdman, replacing, replaced, stop) }
+                               replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil,
+                               progress: (@Sendable (Int64, Int64?) -> Void)? = nil) async throws -> [URL] {
+        try await Work.run(cancel) { stop in try extract(chd, output, chdman, replacing, replaced, stop, progress) }
     }
 
     /// `extract` on the calling thread.
     @discardableResult
     public static func extractSync(_ chd: URL, to output: URL? = nil, chdman: URL? = nil, replacing: Bool = false,
-                                   replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil) throws -> [URL] {
-        try extract(chd, output, chdman, replacing, replaced, Work.Stop(cancel))
+                                   replaced: Disposal = .delete, cancel: Shell.CancelFlag? = nil,
+                                   progress: (@Sendable (Int64, Int64?) -> Void)? = nil) throws -> [URL] {
+        try extract(chd, output, chdman, replacing, replaced, Work.Stop(cancel), progress)
     }
 
     private static func extract(_ chd: URL, _ output: URL?, _ chdman: URL?, _ replacing: Bool, _ replaced: Disposal,
-                                _ stop: Work.Stop) throws -> [URL] {
+                                _ stop: Work.Stop, _ progress: (@Sendable (Int64, Int64?) -> Void)?) throws -> [URL] {
         let tool = try locate(chdman)
         guard FileManager.default.isReadableFile(atPath: chd.path) else { throw ArchiveError.unreadable(chd) }
         guard let header = header(chd), let main = output ?? extractedFile(for: chd, kind: header.kind) else { throw ArchiveError.notACHD }
@@ -242,14 +259,17 @@ public enum CHD {
         case .hardDisk: command = "extracthd"
         case .other: throw ArchiveError.notACHD
         }
-        if !replacing, FileManager.default.fileExists(atPath: main.path) { throw ArchiveError.exists(main) }
+        if !replacing, Staging.exists(main) { throw ArchiveError.exists(main) }
+        let tracker = progress.map { ProgressTracker($0) }
+        tracker?.report(0)
         let folder = main.deletingLastPathComponent()
         let staging = try Staging.folder(beside: main, purpose: "extracting")
         defer { try? FileManager.default.removeItem(at: staging) }
         var arguments = [command, "-i", chd.path, "-o", main.lastPathComponent]
         // A CD becomes one .bin named after its .cue; a GD-ROM keeps one file per track, named by chdman.
         if header.kind == .cd { arguments += ["-ob", main.deletingPathExtension().appendingPathExtension("bin").lastPathComponent] }
-        try run(tool, arguments, in: staging, stop: stop)
+        try run(tool, arguments, in: staging, stop: stop,
+                progress: tracker?.stage(scale: 10, offset: 0))
         try Work.check(stop)
 
         let written = ((try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? [])
@@ -261,9 +281,10 @@ public enum CHD {
                 : "chdman didn't write “\(main.lastPathComponent)”.")
         }
         let targets = written.map { folder.appending(path: $0) }
-        if !replacing, let there = targets.first(where: { FileManager.default.fileExists(atPath: $0.path) }) { throw ArchiveError.exists(there) }
+        if !replacing, let there = targets.first(where: { Staging.exists($0) }) { throw ArchiveError.exists(there) }
         try Staging.swap(zip(written.map { staging.appending(path: $0) }, targets).map { ($0, $1) }, beside: main,
-                         dispose: replaced.callAsFunction)
+                         replacing: replacing, dispose: replaced.callAsFunction)
+        tracker?.finish()
         return targets
     }
 
@@ -279,8 +300,59 @@ public enum CHD {
     }
 
     /// chdman with its progress (stdout) dropped and its last words (stderr) kept for the error.
-    private static func run(_ tool: URL, _ arguments: [String], in folder: URL? = nil, stop: Work.Stop) throws {
-        let output = try Tool.run(tool.path, arguments, Shell.Options(directory: folder, stdout: .discard, stderr: .capture), stop: stop)
+    private static func run(_ tool: URL, _ arguments: [String], in folder: URL? = nil, stop: Work.Stop,
+                            progress: (@Sendable (Double) -> Void)? = nil) throws {
+        var options = Shell.Options(directory: folder, stdout: .discard, stderr: .capture)
+        if let progress {
+            options.stdout = .capture
+            options.stderr = .merged
+            options.keepsLast = 64 << 10
+            options.onLine = { line in
+                if let percent = parsePercent(line) { progress(percent) }
+            }
+        }
+        let output = try Tool.run(tool.path, arguments, options, stop: stop)
         guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
+    }
+
+    private static func parsePercent(_ line: String) -> Double? {
+        guard let marker = line.range(of: "% complete") else { return nil }
+        var start = marker.lowerBound
+        while start > line.startIndex {
+            let prev = line.index(before: start)
+            let ch = line[prev]
+            guard ch.isNumber || ch == "." else { break }
+            start = prev
+        }
+        guard start < marker.lowerBound, let value = Double(line[start..<marker.lowerBound]) else { return nil }
+        return min(max(value, 0), 100)
+    }
+
+    private final class ProgressTracker: Sendable {
+        private let callback: @Sendable (Int64, Int64?) -> Void
+        private let last = OSAllocatedUnfairLock(initialState: Int64(-1))
+        private let total: Int64 = 1000
+
+        init(_ callback: @escaping @Sendable (Int64, Int64?) -> Void) {
+            self.callback = callback
+        }
+
+        func report(_ raw: Int64) {
+            let clamped = min(max(raw, 0), total)
+            let shouldSend = last.withLock { state in
+                guard clamped > state else { return false }
+                state = clamped
+                return true
+            }
+            if shouldSend { callback(clamped, total) }
+        }
+
+        func stage(scale: Double, offset: Int64) -> @Sendable (Double) -> Void {
+            { pct in self.report(offset + Int64((pct * scale).rounded())) }
+        }
+
+        func finish() {
+            report(total)
+        }
     }
 }

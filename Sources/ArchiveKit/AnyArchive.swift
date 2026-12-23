@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import ProcessKit
 
 /// Any archive macOS's tar (bsdtar, libarchive) reads: 7z, RAR (RAR4 and RAR5, not encrypted), tar with gzip,
@@ -34,7 +35,12 @@ public enum AnyArchive {
     private static func names(_ archive: URL, _ stop: Work.Stop) throws -> [String] {
         let output = try Tool.run("/usr/bin/tar", ["-tf", archive.path], stop: stop)
         guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
-        return output.lines.filter { !$0.isEmpty }
+        return parseNames(output.stdout)
+    }
+
+    static func parseNames(_ stdout: Data) -> [String] {
+        // Split strictly on LF (0x0A) so macOS "Icon\r" filenames aren't split or stripped.
+        stdout.split(separator: 0x0A).map { String(decoding: $0, as: UTF8.self) }.filter { !$0.isEmpty }
     }
 
     // MARK: Reading entries
@@ -77,7 +83,9 @@ public enum AnyArchive {
             if output.truncated { return output }
             if output.succeeded {
                 // Only a folder of that name: no file came out.
-                let written = output.errorText.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("x ") }
+                let written = output.stderr.split(separator: 0x0A)
+                    .map { String(decoding: $0, as: UTF8.self) }
+                    .filter { $0.hasPrefix("x ") }
                 guard written.contains(where: { !$0.hasSuffix("/") }) else { throw ArchiveError.missingEntry(name) }
                 return output
             }
@@ -88,22 +96,48 @@ public enum AnyArchive {
     }
 
     private static func read(_ name: String, _ archive: URL, _ limit: Int, _ stop: Work.Stop) throws -> Data {
+        guard limit >= 0 else { throw ArchiveError.tooLarge }
         let output = try extractOne(name, archive, Shell.Options(outputLimit: limit), stop)
         if output.truncated { throw ArchiveError.tooLarge }
         return output.stdout
     }
 
-    /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread. tar writes it to a
-    /// temporary file first (a 7z can't be read in place), removed at the end; nothing large is held in memory.
+    /// Hands one entry's bytes to `chunk`, 1 MB at most at a time, on the calling thread, streaming straight
+    /// from `tar -xOf` stdout with bounded buffering instead of staging multi-GB files to `/tmp`.
     public static func stream(_ entry: String, from archive: URL, cancel: Shell.CancelFlag? = nil, chunk: (Data) throws -> Void) throws {
         try stream(entry, archive, Work.Stop(cancel), chunk)
     }
 
     private static func stream(_ name: String, _ archive: URL, _ stop: Work.Stop, _ chunk: (Data) throws -> Void) throws {
-        let temporary = FileManager.default.temporaryDirectory.appending(path: "ArchiveKit-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        _ = try extractOne(name, archive, Shell.Options(stdout: .file(temporary)), stop)
-        try Zip.streamFile(temporary, stop: stop, chunk)
+        try Work.check(stop)
+        guard !name.hasSuffix("/") else { throw ArchiveError.missingEntry(name) }
+        let channel = ChunkChannel()
+        let done = DispatchSemaphore(value: 0)
+        var options = Shell.Options(stdout: .capture, keepsLast: 0)
+        options.onChunk = { data in channel.push(data) }
+        let streamOptions = options
+        Thread.detachNewThread {
+            do {
+                _ = try extractOne(name, archive, streamOptions, stop)
+                channel.finish(nil)
+            } catch {
+                channel.finish(error)
+            }
+            done.signal()
+        }
+        do {
+            while let data = channel.pop() {
+                try Work.check(stop)
+                try chunk(data)
+            }
+        } catch {
+            channel.cancelConsumer()
+            stop.stopTool()
+            done.wait()
+            throw error
+        }
+        done.wait()
+        if let error = channel.error { throw error }
     }
 
     /// One entry's hash (`Insecure.MD5.self`, `SHA256.self`…), lowercase hex.
@@ -186,31 +220,70 @@ public enum AnyArchive {
     /// `folder`, moved into place when whole. A symbolic link pointing out refuses the whole archive.
     /// `dropsQuarantine` leaves the downloaded-file mark off what comes out (tar copies it from the archive).
     @discardableResult
-    public static func unpack(_ archive: URL, into folder: URL, replacing: Bool = false, replaced: Disposal = .trash,
-                              dropsQuarantine: Bool = false, cancel: Shell.CancelFlag? = nil) async throws -> URL {
-        try await Work.run(cancel) { stop in try unpack(archive, folder, replacing, replaced, dropsQuarantine, stop) }
+    public static func unpack(
+        _ archive: URL, into folder: URL, replacing: Bool = false, replaced: Disposal = .trash,
+        dropsQuarantine: Bool = false, cancel: Shell.CancelFlag? = nil,
+        progress: (@Sendable (Int64, Int64?) -> Void)? = nil
+    ) async throws -> URL {
+        try await Work.run(cancel) { stop in try unpack(archive, folder, replacing, replaced, dropsQuarantine, stop, progress) }
     }
 
     /// `unpack` on the calling thread.
     @discardableResult
-    public static func unpackSync(_ archive: URL, into folder: URL, replacing: Bool = false, replaced: Disposal = .trash,
-                                  dropsQuarantine: Bool = false, cancel: Shell.CancelFlag? = nil) throws -> URL {
-        try unpack(archive, folder, replacing, replaced, dropsQuarantine, Work.Stop(cancel))
+    public static func unpackSync(
+        _ archive: URL, into folder: URL, replacing: Bool = false, replaced: Disposal = .trash,
+        dropsQuarantine: Bool = false, cancel: Shell.CancelFlag? = nil,
+        progress: (@Sendable (Int64, Int64?) -> Void)? = nil
+    ) throws -> URL {
+        try unpack(archive, folder, replacing, replaced, dropsQuarantine, Work.Stop(cancel), progress)
     }
 
     private static func unpack(_ archive: URL, _ folder: URL, _ replacing: Bool, _ replaced: Disposal, _ dropsQuarantine: Bool,
-                               _ stop: Work.Stop) throws -> URL {
-        if let bad = Zip.unsafeEntry(try names(archive, stop)) { throw ArchiveError.unsafeEntry(bad) }
-        if !replacing, FileManager.default.fileExists(atPath: folder.path) { throw ArchiveError.exists(folder) }
+                               _ stop: Work.Stop, _ progress: (@Sendable (Int64, Int64?) -> Void)?) throws -> URL {
+        let entryNames = try names(archive, stop)
+        if let bad = Zip.unsafeEntry(entryNames) { throw ArchiveError.unsafeEntry(bad) }
+        if !replacing, Staging.exists(folder) { throw ArchiveError.exists(folder) }
+        let total = Int64(entryNames.count)
+        let reported = OSAllocatedUnfairLock(initialState: (completed: Int64(0), last: Int64(-1)))
+        if let progress {
+            reported.withLock { $0.last = 0 }
+            progress(0, total)
+        }
         let staging = try Staging.folder(beside: folder, purpose: "unpacking")
         do {
+            let arguments = [progress != nil ? "-xvf" : "-xf", archive.path, "-C", staging.path]
+            var options = Shell.Options(stdout: .discard)
+            if let progress {
+                options.stdout = .capture
+                options.stderr = .merged
+                options.keepsLast = 64 << 10
+                options.onLine = { line in
+                    guard line.hasPrefix("x ") else { return }
+                    let next: Int64? = reported.withLock { state in
+                        state.completed += 1
+                        let clamped = min(state.completed, total)
+                        guard clamped > state.last else { return nil }
+                        state.last = clamped
+                        return clamped
+                    }
+                    if let next { progress(next, total) }
+                }
+            }
             // Without -P, bsdtar also refuses "..", absolute paths and writing through a link.
-            let output = try Tool.run("/usr/bin/tar", ["-xf", archive.path, "-C", staging.path], Shell.Options(stdout: .discard), stop: stop)
+            let output = try Tool.run("/usr/bin/tar", arguments, options, stop: stop)
             guard output.succeeded else { throw ArchiveError.toolFailed(Zip.failure(output)) }
             if let bad = Safety.escapingLink(in: staging) { throw ArchiveError.unsafeEntry(bad) }
             if dropsQuarantine { Staging.dropQuarantine(in: staging) }
             try Work.check(stop)
-            try Staging.swap(staging, into: folder, dispose: replaced.callAsFunction)
+            try Staging.swap(staging, into: folder, replacing: replacing, dispose: replaced.callAsFunction)
+            if let progress {
+                let needsFinal = reported.withLock { state in
+                    guard state.last < total else { return false }
+                    state.last = total
+                    return true
+                }
+                if needsFinal { progress(total, total) }
+            }
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
@@ -226,5 +299,65 @@ public enum AnyArchive {
             pattern.append(character)
         }
         return pattern
+    }
+}
+
+/// Bounded producer-consumer queue connecting ProcessKit's `onChunk` thread to the calling thread.
+private final class ChunkChannel: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var queue: [Data] = []
+    private var finished = false
+    private var producerError: (any Error)?
+    private var consumerCancelled = false
+    private let maxBuffered = 16
+
+    func push(_ data: Data) {
+        guard !data.isEmpty else { return }
+        condition.lock()
+        while queue.count >= maxBuffered && !consumerCancelled {
+            condition.wait()
+        }
+        if !consumerCancelled {
+            queue.append(data)
+            condition.signal()
+        }
+        condition.unlock()
+    }
+
+    func finish(_ error: (any Error)?) {
+        condition.lock()
+        producerError = error
+        finished = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func cancelConsumer() {
+        condition.lock()
+        consumerCancelled = true
+        queue.removeAll()
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func pop() -> Data? {
+        condition.lock()
+        while queue.isEmpty && !finished {
+            condition.wait()
+        }
+        if !queue.isEmpty {
+            let chunk = queue.removeFirst()
+            condition.signal()
+            condition.unlock()
+            return chunk
+        }
+        condition.unlock()
+        return nil
+    }
+
+    var error: (any Error)? {
+        condition.lock()
+        defer { condition.unlock() }
+        return producerError
     }
 }

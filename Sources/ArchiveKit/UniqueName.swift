@@ -7,7 +7,7 @@ public enum UniqueName {
         let (stem, ext) = split(name, isFolder: isFolder)
         var candidate = name
         var number = 2
-        while FileManager.default.fileExists(atPath: folder.appending(path: candidate).path) {
+        while Staging.exists(folder.appending(path: candidate)) {
             candidate = "\(stem) \(number)" + (ext.isEmpty ? "" : ".\(ext)")
             number += 1
         }
