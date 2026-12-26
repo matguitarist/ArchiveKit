@@ -21,7 +21,7 @@ macOS 14 or later. Mac only: it runs ditto, unzip and tar through [ProcessKit](h
 SwiftPM (`Package.swift`):
 
 ```swift
-.package(url: "https://github.com/matguitarist/ArchiveKit", from: "0.4.0"),
+.package(url: "https://github.com/matguitarist/ArchiveKit", from: "0.4.1"),
 // in the target that handles archives:
 .product(name: "ArchiveKit", package: "ArchiveKit"),
 ```
@@ -32,7 +32,7 @@ XcodeGen (`project.yml`):
 packages:
   ArchiveKit:
     url: https://github.com/matguitarist/ArchiveKit
-    from: 0.3.2
+    from: 0.4.1
 targets:
   App:
     dependencies:
@@ -187,6 +187,10 @@ it went (Undo, Put Back):
 ```swift
 try await Zip.pack(sources, to: target, replacing: true, replaced: .trash(reporting: { inTrash in undo.record(inTrash) }))
 ```
+
+macOS can refuse one of two first moves to the Trash made at the same moment, so the kit's moves take turns, with
+PictureKit's too (0.5.2 or later). When your app also moves its own files there, use `try Disposal.moveToTrash(url)`
+rather than `trashItem`, to take turns with them; it returns where the file is in the Trash.
 
 ## Other archives
 
