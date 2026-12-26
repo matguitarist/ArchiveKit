@@ -1,5 +1,16 @@
 # Fix log
 
+## 2026-12-26 A replaced archive or an old backup sometimes never reached the Trash
+
+Symptom: with two moves to the Trash at the same moment, one could be refused: a replaced folder stayed hidden beside the
+new one, a pruned backup stayed in its folder. Found from the same bug in PictureKit.
+Cause: when two threads make a process's first moves to the Trash at the same moment, macOS refuses one of them
+(`NSCocoaErrorDomain 512`), though the file is there. A lock in each kit isn't enough: a probe with two locks still lost
+10 moves in 100 runs, one shared lock lost none.
+Fix: `Disposal.moveToTrash` lets one move through at a time, locked on `FileManager.default`, as PictureKit 0.5.2 does.
+Tests: `TrashTurnTests`.
+Rule: Kits that don't know each other share a turn through an object of the system's, never a lock of their own.
+
 ## 2026-12-21 Encrypted zip hung unzip on /dev/tty
 
 Symptom: `Zip.readSync` and `Zip.testSync` on an encrypted zip hung indefinitely with `unzip` stopped by `SIGTTIN`

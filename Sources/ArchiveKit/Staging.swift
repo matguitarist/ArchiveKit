@@ -164,17 +164,34 @@ public enum Disposal: Sendable {
 
     /// Moved to the Trash under its own name, then `moved` is told where it went (to offer Put Back or Undo).
     public static func trash(reporting moved: @escaping @Sendable (_ inTrash: URL) -> Void) -> Disposal {
-        .custom { url in
-            var result: NSURL?
-            try FileManager.default.trashItem(at: url, resultingItemURL: &result)
-            moved((result as URL?) ?? url)
+        .custom { url in moved(try moveToTrash(url)) }
+    }
+
+    /// Moves `url` to the Trash and returns where it is there. When two threads make a process's first moves at the same
+    /// moment, macOS refuses one ("Directory not found") though the file is there, so moves take turns here. An app that
+    /// also moves its own files to the Trash calls this instead of `trashItem`, to share the turn.
+    @discardableResult
+    public static func moveToTrash(_ url: URL) throws -> URL {
+        try takingTurns {
+            var inTrash: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &inTrash)
+            return inTrash as URL? ?? url
         }
+    }
+
+    /// One at a time in the whole process. The lock is on `FileManager.default` because PictureKit (0.5.2 or later) takes
+    /// its turn there too, and neither kit knows the other: a lock of our own wouldn't stop its moves.
+    static func takingTurns<Result>(_ move: () throws -> Result) rethrows -> Result {
+        let turn = FileManager.default
+        objc_sync_enter(turn)
+        defer { objc_sync_exit(turn) }
+        return try move()
     }
 
     func callAsFunction(_ url: URL) throws {
         switch self {
         case .delete: try FileManager.default.removeItem(at: url)
-        case .trash: try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        case .trash: try Self.moveToTrash(url)
         case .custom(let dispose): try dispose(url)
         }
     }
